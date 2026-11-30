@@ -556,7 +556,7 @@ class QuickBubbleView(
     // ------------------------------------------------------------------ Atividades (corrida atual e próxima)
 
     private var activitiesAttached = false
-    private val activities = ActivitiesView(context, scope, onChanged = { remeasureActivities() }) { closeActivities() }
+    private val activities = ActivitiesView(host, scope, onChanged = { remeasureActivities() }) { closeActivities() }
 
     private val activitiesRoot = ScrollView(context).apply {
         background = GradientDrawable().apply {
@@ -566,9 +566,9 @@ class QuickBubbleView(
         elevation = dp(8).toFloat()
         isVerticalScrollBarEnabled = true
         addView(activities.root, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        // Toque fora fecha.
+        // Toque fora fecha (o toque na tela cheia do mapa/foto não conta: ela volta para cá).
         setOnTouchListener { _, e ->
-            if (e.actionMasked == MotionEvent.ACTION_OUTSIDE) { closeActivities(); true } else false
+            if (e.actionMasked == MotionEvent.ACTION_OUTSIDE && !activities.isFullscreen) { closeActivities(); true } else false
         }
     }
 

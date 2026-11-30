@@ -57,19 +57,29 @@ data class RideActivities(
 
 /**
  * Conteúdo do menu **Atividades** do ícone "M": a corrida atual e a próxima (aceita durante a atual),
- * cada uma do jeito da notificação da corrida aceita aberta — título com o semáforo, busca → viagem,
- * mapa + fotos de A e do destino no modelo de Card → Notificação → Mapa e fotos e as linhas escolhidas lá.
+ * cada uma do jeito da notificação da corrida aceita aberta — título com o semáforo, busca → viagem e
+ * as linhas escolhidas em Card → Notificação. **Mapa e fotos funcionam como no Card** (pedido do dono,
+ * 30/11/2026): mini mapa da rota sempre presente, no modelo de Card → Card de corridas → Mapa e fotos;
+ * tocar no mapa ou numa foto = tela cheia ([FullscreenMediaView], novo toque volta); segurar uma foto =
+ * rua ⇄ satélite (a mesma escolha do Card, `OverlayPrefs.photoView`).
  * Mapa e fotos chegam depois (mesmo cache do Card e da notificação) e ficam guardados por corrida.
  * Só mostra — não mexe em nada da corrida.
  */
 class ActivitiesView(
-    private val context: Context,
+    host: OverlayHost,
     private val scope: CoroutineScope,
     /** Mapa/foto chegou e o conteúdo mudou de tamanho: a janela mede de novo. */
     private val onChanged: () -> Unit,
     onClose: () -> Unit,
 ) {
+    private val context: Context = host.context
     private val density = context.resources.displayMetrics.density
+
+    /** Mapa ou foto em tela cheia (toque no quadro abre, novo toque volta para Atividades). */
+    private val fullscreen = FullscreenMediaView(host)
+
+    /** Tela cheia aberta: o toque nela não é "toque fora" que fecha o painel. */
+    val isFullscreen: Boolean get() = fullscreen.isShowing
     private fun dp(v: Int): Int = (v * density).toInt()
 
     /** Mapa já desenhado por corrida (assinatura = pontos + largura). */
@@ -109,6 +119,7 @@ class ActivitiesView(
 
     /** Menu fechado: para o que está carregando (mapas prontos ficam para a próxima vez). */
     fun closed() {
+        fullscreen.close()
         mapJobs.values.forEach { it.cancel() }
         mapJobs.clear()
         photoJobs.values.forEach { it.cancel() }
@@ -135,11 +146,16 @@ class ActivitiesView(
         private val empty = text(13f, SECONDARY).apply { text = emptyText }
         private val title = text(15f, WHITE, bold = true)
         private val summary = text(13f, SECONDARY)
+        /** Corrida e dados mostrados agora (para a tela cheia). */
+        private var ride: RideActivity? = null
+        private var data: RideActivities? = null
+
         private val map = ImageView(context).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            contentDescription = "Mapa da corrida: você, coleta (A) e destino"
+            contentDescription = "Mapa da corrida: você, coleta (A) e destino. Toque para ver em tela cheia."
             background = GradientDrawable().apply { cornerRadius = dp(8).toFloat(); setColor(PHOTO_BG) }
             clipToOutline = true
+            setOnClickListener { openMapFull() }
         }
         private val tiles = linkedMapOf(MediaBlock.PICKUP to PhotoTile(), MediaBlock.DROPOFF to PhotoTile())
 
@@ -155,7 +171,7 @@ class ActivitiesView(
             setPadding(dp(10), dp(8), dp(10), dp(10))
             addView(title)
             addView(summary, fullWidth(2))
-            addView(media, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(MediaSizes.NOTICE.single)).apply { topMargin = dp(6) })
+            addView(media, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(MediaSizes.CARD.single)).apply { topMargin = dp(6) })
             addView(note, fullWidth(2))
             lines.forEach { addView(it, fullWidth(3)) }
         }
@@ -168,6 +184,8 @@ class ActivitiesView(
         }
 
         fun bind(ride: RideActivity?, data: RideActivities) {
+            this.ride = ride
+            this.data = data
             if (ride == null) {
                 header.text = caption
                 empty.visibility = View.VISIBLE
@@ -181,7 +199,8 @@ class ActivitiesView(
             val o = ride.offer
             val layout = OverlayPrefs.noticeLayout(context)
             val points = RideNotices.points(data.here, o.pickup, o.dropoff, o.stops)
-            val text = RideNotices.of(o, ride.category, ride.passenger, ride.acceptedAt, ZoneId.systemDefault(), ride.onBoard, points, layout)
+            // Mini mapa sempre aqui, mesmo desligado na notificação (Atividades segue o Card).
+            val text = RideNotices.of(o, ride.category, ride.passenger, ride.acceptedAt, ZoneId.systemDefault(), ride.onBoard, points, layout.copy(showMap = true))
             title.text = text.title
             summary.text = text.summary
             summary.visibility = if (text.summary.isEmpty()) View.GONE else View.VISIBLE
@@ -199,17 +218,16 @@ class ActivitiesView(
                 tv.visibility = if (line != null) View.VISIBLE else View.GONE
             }
 
-            // Fotos da coleta e do destino (rua ou satélite), como em Card → Notificação, com a chave colada.
-            val photosOn = layout.showPhotos && OverlayPrefs.streetViewEnabled(context)
-            val stops = if (photosOn) MediaPhotos.stops(RideRoute.of(o)) else emptyMap()
-            // Mapa (desligado em Card → Notificação: nem desenha).
-            val frame = if (text.showMap) RideNotices.frame(points.all) else null
+            // Fotos da coleta e do destino (rua ou satélite) como no Card: com a chave colada, no modo do Card.
+            val stops = if (OverlayPrefs.streetViewEnabled(context)) MediaPhotos.stops(RideRoute.of(o)) else emptyMap()
+            val frame = RideNotices.frame(points.all)
             val available = stops.keys + listOfNotNull(MediaBlock.MAP.takeIf { frame != null })
-            val placed = placeMedia(layout.media, available)
+            val placed = placeMedia(OverlayPrefs.cardLayout(context).media, available)
+            val mode = OverlayPrefs.photoView(context)
             tiles.forEach { (block, tile) ->
                 val cell = placed[block]
                 place(tile.view, cell)
-                if (cell != null) tile.bind(stops[block], layout.photoView, SatelliteShot.forAspect(cell.width.toDouble() / cell.height))
+                if (cell != null) tile.bind(stops[block], mode, SatelliteShot.forAspect(cell.width.toDouble() / cell.height))
             }
             val mapCell = placed[MediaBlock.MAP]
             place(map, mapCell)
@@ -234,7 +252,7 @@ class ActivitiesView(
                 media.visibility = View.GONE
                 return emptyMap()
             }
-            val sizes = MediaSizes.NOTICE
+            val sizes = MediaSizes.CARD
             val heightDp = MediaLayout.height(area, sizes)
             media.visibility = View.VISIBLE
             val params = media.layoutParams
@@ -244,6 +262,24 @@ class ActivitiesView(
             }
             return MediaLayout.place(area, innerWidth(), dp(heightDp), sizes, gap = dp(sizes.gap)).associateBy { it.block }
         }
+
+        /** Toque no mini mapa: rota em tela cheia (pinça = zoom, toque = volta). */
+        private fun openMapFull() {
+            val r = ride ?: return
+            val route = RideRoute.of(r.offer)
+            val here = data?.here
+            if (route.none { it.point != null } && here == null) return
+            fullscreen.showMap(route, data?.zones.orEmpty(), here)
+        }
+    }
+
+    /**
+     * Segurar uma foto: todas trocam entre foto da rua e satélite, aqui e no Card (mesma escolha,
+     * salva para as próximas corridas).
+     */
+    private fun togglePhotoView() {
+        OverlayPrefs.setPhotoView(context, OverlayPrefs.photoView(context).other())
+        rebind()
     }
 
     /** Largura útil do quadro da corrida: painel menos as margens do painel e do quadro. */
@@ -305,6 +341,17 @@ class ActivitiesView(
         }
         private val message = text(11f, SECONDARY).apply { gravity = Gravity.CENTER }
         private val credit = text(9f, 0xDDFFFFFF.toInt()).apply { setShadowLayer(3f, 0f, 0f, 0xFF000000.toInt()) }
+
+        /** O que segurar mostra ("⇄ satélite" / "⇄ rua"), no canto de cima (os de baixo são do Google). */
+        private val modeHint = text(9f, 0xEEFFFFFF.toInt()).apply {
+            setShadowLayer(3f, 0f, 0f, 0xFF000000.toInt())
+            setPadding(dp(4), dp(2), dp(4), 0)
+        }
+
+        /** Ponto e foto mostrados agora (para a tela cheia). */
+        private var stop: RouteStop? = null
+        private var photo: StreetViewPhotos.Result.Photo? = null
+
         val view = FrameLayout(context).apply {
             background = GradientDrawable().apply { cornerRadius = dp(8).toFloat(); setColor(PHOTO_BG) }
             clipToOutline = true
@@ -318,10 +365,27 @@ class ActivitiesView(
                 marginEnd = dp(4)
                 bottomMargin = dp(2)
             })
+            addView(modeHint, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                gravity = Gravity.END or Gravity.TOP
+            })
+            // Toque = tela cheia (só com a foto carregada: nenhum pedido a mais ao Google); segurar = rua ⇄ satélite.
+            setOnClickListener {
+                val s = stop
+                val p = photo
+                if (s != null && p != null) fullscreen.showPhoto(s, p.bitmap, p.credit)
+            }
+            setOnLongClickListener {
+                togglePhotoView()
+                true
+            }
         }
 
         fun bind(stop: RouteStop?, mode: PhotoView, shot: SatelliteShot) {
             if (stop == null) return
+            this.stop = stop
+            modeHint.text = "segure ⇄ ${if (mode == PhotoView.STREET) "satélite" else "rua"}"
+            view.contentDescription =
+                "${mode.label}: ${MapViews.titleOf(stop)}. Toque para ver em tela cheia; segure para ver ${mode.other().label.lowercase()}."
             badge.text = stop.letter
             badge.background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
@@ -331,7 +395,7 @@ class ActivitiesView(
             val point = stop.point
             val result = point?.let { photoFor(stop, mode, shot) }
             when {
-                result is StreetViewPhotos.Result.Photo -> show(result.bitmap, result.credit, satellite = result.satellite)
+                result is StreetViewPhotos.Result.Photo -> show(result)
                 result is StreetViewPhotos.Result.Missing -> show(null, null, result.message)
                 point != null -> show(null, null, if (mode == PhotoView.SATELLITE) "Carregando satélite…" else "Carregando foto…")
                 stop.address != null -> show(null, null, "Localizando endereço…")
@@ -340,7 +404,13 @@ class ActivitiesView(
         }
 
         /** Satélite inteiro (sem cortar o logo/créditos do Google); foto da rua preenche o quadro. */
-        private fun show(bmp: Bitmap?, creditText: String?, msg: String? = null, satellite: Boolean = false) {
+        private fun show(result: StreetViewPhotos.Result.Photo) {
+            photo = result
+            show(result.bitmap, result.credit, satellite = result.satellite, keep = true)
+        }
+
+        private fun show(bmp: Bitmap?, creditText: String?, msg: String? = null, satellite: Boolean = false, keep: Boolean = false) {
+            if (!keep) photo = null
             image.scaleType = if (satellite) ImageView.ScaleType.FIT_CENTER else ImageView.ScaleType.CENTER_CROP
             if (bmp != null) image.setImageBitmap(bmp) else image.setImageDrawable(null)
             credit.text = creditText.orEmpty()
