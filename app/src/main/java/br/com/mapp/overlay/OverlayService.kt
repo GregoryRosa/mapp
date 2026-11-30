@@ -228,7 +228,8 @@ class OverlayService : LifecycleService() {
         lifecycleScope.launch { OfferBus.dayEarnings.collect { preload.await(); uberExtra.onReading(it) } }
         // Ficou offline na Uber: o ganho do dia é conferido na hora (extra completo, sem esperar firmar).
         lifecycleScope.launch { OfferBus.rideOnline.collect { uberExtra.onOnline(it) } }
-        // X minutos offline na Uber: a jornada pausa sozinha desde que ficou offline (e volta ao ficar online).
+        // X minutos offline na Uber: o relógio da jornada pausa sozinho desde que ficou offline (km e custo
+        // continuam) e volta ao ficar online.
         val offlinePause = OfflineShiftPause(this, ridesOpen = { matcher.openRides }, notify = { tripToast(it) })
         lifecycleScope.launch { OfferBus.rideOnline.collect { preload.await(); offlinePause.onOnline(it) } }
         lifecycleScope.launch { OfferBus.evaluated.collect { if (it != null) offlinePause.onActivity() } }
@@ -475,14 +476,15 @@ class OverlayService : LifecycleService() {
         }
         // Jornada encerrada de hoje corrigida no histórico de ofertas: atualiza o resumo junto ao "M".
         lifecycleScope.launch { ShiftTracker.last(this@OverlayService).collect { pushShift() } }
-        // Hodômetro: GPS preciso só com a jornada rodando.
+        // Hodômetro: GPS preciso com a jornada rodando — e na pausa só do relógio (offline), em que os km
+        // e o custo continuam contando. Passar de rodando para essa pausa (e voltar) não zera o hodômetro.
         lifecycleScope.launch {
             ShiftTracker.current(this@OverlayService)
-                .map { it != null && !it.paused }
+                .map { it?.countsKm == true }
                 .distinctUntilChanged()
-                .collectLatest { running ->
+                .collectLatest { counting ->
                     odometer.reset()
-                    if (!running) return@collectLatest
+                    if (!counting) return@collectLatest
                     loc.fixes().collect { fix ->
                         val km = odometer.add(fix)
                         if (km > 0) ShiftTracker.addKm(this@OverlayService, km)
@@ -743,7 +745,12 @@ class OverlayService : LifecycleService() {
     private fun shiftLine(): String {
         val shift = ShiftTracker.current(this).value ?: return "sem jornada"
         val trips = shift.trips.takeLast(4).joinToString(", ") { ShiftMath.money(it.price) + if (it.finished) " ✓" else " em andamento" }
-        return "jornada${if (shift.paused) " pausada" else ""}=[$trips]"
+        val state = when {
+            !shift.paused -> ""
+            shift.kmWhilePaused -> " pausada (só o tempo)"
+            else -> " pausada"
+        }
+        return "jornada$state=[$trips]"
     }
 
     /** Tela lida + decisão do acompanhamento, para o registro. */

@@ -65,8 +65,9 @@ object ShiftTracker {
     fun pause(ctx: Context, now: Long = System.currentTimeMillis()) = update(ctx) { it?.pause(now) }
 
     /**
-     * Pausa por offline (`core/shift/OfflinePause`): a jornada da [mark], ainda rodando, pausa no
-     * momento em que ficou offline (tempo e km do GPS voltam para aquele ponto). false = nada mudou.
+     * Pausa por offline (`core/shift/OfflinePause`): a jornada da [mark], ainda rodando, pausa **só no
+     * relógio**, no momento em que ficou offline; os km do GPS e o custo continuam contando
+     * (`Shift.kmWhilePaused`). false = nada mudou.
      */
     fun pauseAt(ctx: Context, mark: OfflineMark): Boolean {
         var done = false
@@ -101,6 +102,7 @@ object ShiftTracker {
                 fixedPerRide = null,
                 costParts = costParts?.takeIf { costPerKm != null },
                 endedAt = now,
+                kmWhilePaused = false, // encerrada na pausa do offline: os km param aqui
             )
             ?: return null
         val list = (listOf(ended) + _history.value).take(HISTORY_MAX)

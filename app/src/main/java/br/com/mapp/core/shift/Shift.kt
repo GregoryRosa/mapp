@@ -54,8 +54,8 @@ data class ShiftTrip(
 }
 
 /**
- * Jornada em andamento. [resumedAt] = null → pausada. [activeMs] = tempo trabalhado antes do último
- * play; o tempo corrente é somado em [elapsedMs].
+ * Jornada em andamento. [resumedAt] = null → pausada (com [kmWhilePaused], só o relógio). [activeMs] =
+ * tempo trabalhado antes do último play; o tempo corrente é somado em [elapsedMs].
  */
 data class Shift(
     val startedAt: Long,
@@ -84,17 +84,27 @@ data class Shift(
      * (null = jornada aberta, que usa a do dia, ou gravada antes — ver [fixedPerRide]).
      */
     val fixedShare: Double? = null,
+    /**
+     * Pausa **só do relógio** (pausa sozinha por offline, [OfflinePause]; pedido do dono, 30/11/2026): o
+     * tempo para, mas o GPS continua somando km e o custo do desgaste continua subindo. Sai ao retomar
+     * ou encerrar. false = rodando, ou pausa normal (⏸ ou copiloto parado: tempo e km param).
+     */
+    val kmWhilePaused: Boolean = false,
 ) {
     val paused: Boolean get() = resumedAt == null
+
+    /** O GPS soma km: jornada rodando ou pausada só no relógio ([kmWhilePaused]). */
+    val countsKm: Boolean get() = !paused || kmWhilePaused
 
     /** Valor bruto das corridas finalizadas (a base dos custos fixos da jornada). */
     val finishedGross: Double get() = trips.filter { it.finished }.sumOf { it.price }
 
     fun elapsedMs(now: Long): Long = activeMs + (resumedAt?.let { max(0, now - it) } ?: 0)
 
-    fun pause(now: Long): Shift = if (paused) this else copy(activeMs = elapsedMs(now), resumedAt = null)
+    fun pause(now: Long): Shift =
+        if (paused) this else copy(activeMs = elapsedMs(now), resumedAt = null, kmWhilePaused = false)
 
-    fun resume(now: Long): Shift = if (paused) copy(resumedAt = now) else this
+    fun resume(now: Long): Shift = if (paused) copy(resumedAt = now, kmWhilePaused = false) else this
 
     fun addKm(km: Double): Shift = if (km > 0) copy(gpsKm = gpsKm + km) else this
 
@@ -648,21 +658,26 @@ class Odometer(
         return km
     }
 
-    /** Pausa/retomada: o caminho feito com a jornada parada não conta. */
+    /**
+     * Pausa/retomada: o caminho feito com a jornada parada não conta. A pausa só do relógio
+     * ([Shift.kmWhilePaused]) não zera: os km seguem somando.
+     */
     fun reset() { anchor = null }
 }
 
 /** Grava a jornada em texto (SharedPreferences). Formato próprio, linha a linha, sem bibliotecas. */
 object ShiftCodec {
     private const val SEP = "\t"
+    private const val KM_WHILE_PAUSED = "1"
 
     fun encode(s: Shift): String = buildString {
-        append(
-            listOf(
-                "v1", s.startedAt, s.activeMs, s.resumedAt ?: "", s.gpsKm, s.costPerKm ?: "", s.endedAt ?: "",
-                CostSplit.encode(s.costParts), s.fixedPerRide ?: "", s.fixedShare ?: "",
-            ).joinToString(SEP),
+        val head = mutableListOf<Any>(
+            "v1", s.startedAt, s.activeMs, s.resumedAt ?: "", s.gpsKm, s.costPerKm ?: "", s.endedAt ?: "",
+            CostSplit.encode(s.costParts), s.fixedPerRide ?: "", s.fixedShare ?: "",
         )
+        // 11º campo só na pausa do relógio: as outras jornadas ficam gravadas como antes.
+        if (s.kmWhilePaused) head.add(KM_WHILE_PAUSED)
+        append(head.joinToString(SEP))
         s.trips.forEach { t ->
             append('\n')
             append(
@@ -690,6 +705,7 @@ object ShiftCodec {
                 costParts = CostSplit.decode(h.getOrNull(7)),
                 fixedPerRide = h.getOrNull(8)?.toDoubleOrNull(),
                 fixedShare = h.getOrNull(9)?.toDoubleOrNull(), // gravação antiga: sem o campo
+                kmWhilePaused = h.getOrNull(10) == KM_WHILE_PAUSED,
                 trips = rows.drop(1).filter { it.isNotBlank() }.map { row ->
                     val c = row.split(SEP)
                     ShiftTrip(

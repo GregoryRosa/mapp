@@ -5,6 +5,8 @@ import br.com.mapp.core.shift.OfflineMark
 import br.com.mapp.core.shift.OfflinePause
 import br.com.mapp.core.shift.OfflineStep
 import br.com.mapp.core.shift.Shift
+import br.com.mapp.core.shift.ShiftCodec
+import br.com.mapp.core.shift.ShiftMath
 import br.com.mapp.core.shift.ShiftTrip
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,7 +25,7 @@ class OfflinePauseTest {
     private fun markOf(shift: Shift = running) = OfflinePause.mark(shift, offAt)!!
 
     @Test fun marca_so_com_jornada_rodando() {
-        assertEquals(OfflineMark(offAt, 50.0, start), OfflinePause.mark(running, offAt))
+        assertEquals(OfflineMark(offAt, start), OfflinePause.mark(running, offAt))
         assertNull(OfflinePause.mark(running.pause(offAt - min), offAt))
         assertNull(OfflinePause.mark(null, offAt))
     }
@@ -33,17 +35,51 @@ class OfflinePauseTest {
         assertEquals(OfflineStep.Wait, OfflinePause.step(running, mark, 10, false, offAt + 9 * min))
     }
 
-    @Test fun pausa_desde_que_ficou_offline_com_tempo_e_km_daquele_momento() {
+    @Test fun pausa_so_o_relogio_desde_que_ficou_offline_e_os_km_continuam() {
         val mark = markOf()
-        // Rodou mais 6 km voltando para casa depois de ficar offline.
+        // Rodou mais 6 km voltando para casa depois de ficar offline: continuam na jornada.
         val later = running.copy(gpsKm = 56.0)
         val step = OfflinePause.step(later, mark, 10, false, offAt + 11 * min)
         assertTrue(step is OfflineStep.Pause)
         val paused = (step as OfflineStep.Pause).shift
         assertTrue(paused.paused)
-        assertEquals(120 * min, paused.elapsedMs(offAt + 60 * min))
-        assertEquals(50.0, paused.gpsKm, 1e-9)
+        assertTrue(paused.kmWhilePaused)
+        assertTrue(paused.countsKm) // o GPS segue somando
+        assertEquals(120 * min, paused.elapsedMs(offAt + 60 * min)) // tempo parado na hora do offline
+        assertEquals(56.0, paused.gpsKm, 1e-9) // nenhum km volta
+        assertEquals(59.0, paused.addKm(3.0).gpsKm, 1e-9) // e os km da pausa somam
+        assertEquals(120 * min, paused.addKm(3.0).elapsedMs(offAt + 90 * min))
         assertEquals(start, paused.startedAt)
+    }
+
+    @Test fun custo_do_desgaste_sobe_na_pausa_do_relogio() {
+        val paused = OfflinePause.pausedAt(running, markOf())
+        val before = ShiftMath.summary(paused, costPerKm = 0.5, now = offAt + 20 * min)
+        val after = ShiftMath.summary(paused.addKm(4.0), costPerKm = 0.5, now = offAt + 40 * min)
+        assertEquals(25.0, before.cost, 1e-9)
+        assertEquals(27.0, after.cost, 1e-9)
+        assertEquals(before.hours, after.hours, 1e-9)
+    }
+
+    @Test fun retomar_pausar_a_mao_ou_encerrar_tira_a_pausa_do_relogio() {
+        val paused = OfflinePause.pausedAt(running, markOf())
+        val resumed = paused.resume(offAt + 30 * min)
+        assertFalse(resumed.paused)
+        assertFalse(resumed.kmWhilePaused)
+        assertTrue(resumed.countsKm)
+        // Pausa normal (⏸ ou copiloto parado): tempo e km param.
+        val manual = running.pause(offAt)
+        assertFalse(manual.kmWhilePaused)
+        assertFalse(manual.countsKm)
+        assertFalse(resumed.pause(offAt + 40 * min).countsKm)
+    }
+
+    @Test fun gravacao_guarda_a_pausa_do_relogio() {
+        val paused = OfflinePause.pausedAt(running.copy(gpsKm = 52.5), markOf())
+        assertEquals(paused, ShiftCodec.decode(ShiftCodec.encode(paused)))
+        // Jornada comum é gravada como antes (10 campos, sem o novo) e lê sem a pausa do relógio.
+        assertEquals(10, ShiftCodec.encode(running).lineSequence().first().split('\t').size)
+        assertFalse(ShiftCodec.decode(ShiftCodec.encode(running.pause(offAt)))!!.kmWhilePaused)
     }
 
     @Test fun corrida_depois_de_ficar_offline_recomeca_o_prazo() {
@@ -52,14 +88,14 @@ class OfflinePauseTest {
         val withTrip = running.copy(gpsKm = 55.0, trips = listOf(trip))
         val now = offAt + 20 * min
         val step = OfflinePause.step(withTrip, mark, 10, false, now)
-        assertEquals(OfflineStep.Restart(OfflineMark(now, 55.0, start)), step)
+        assertEquals(OfflineStep.Restart(OfflineMark(now, start)), step)
     }
 
     @Test fun corrida_aberta_recomeca_o_prazo() {
         val mark = markOf()
         val now = offAt + 30 * min
         assertEquals(
-            OfflineStep.Restart(OfflineMark(now, 50.0, start)),
+            OfflineStep.Restart(OfflineMark(now, start)),
             OfflinePause.step(running, mark, 10, rideOpen = true, now = now),
         )
     }
