@@ -12,7 +12,8 @@ import br.com.mapp.finance.Format
 
 /**
  * Pausa a jornada sozinha depois de X minutos offline na Uber (tela inicial → *Pausar a jornada
- * offline*) e retoma quando fica online de novo. Regras em `core/shift/OfflinePause`.
+ * offline*) — **só o relógio**: km do GPS e custo continuam contando — e retoma quando fica online de
+ * novo. Regras em `core/shift/OfflinePause`.
  *
  * Roda dentro do copiloto (`OverlayService`): sem ele a jornada já fica pausada. Tudo na main thread.
  * [ridesOpen] = corridas aceitas em andamento no acompanhamento do aceite; [notify] = aviso na tela.
@@ -41,7 +42,7 @@ class OfflineShiftPause(
                 // Só a troca online → offline marca: ▶ à mão estando offline não pausa de novo.
                 if (was == OnlineState.ONLINE && minutes > OfflinePause.OFF) {
                     mark = OfflinePause.mark(ShiftTracker.current(ctx).value, now)
-                    if (mark != null) TripLog.add(ctx, "⏸ Uber offline: a jornada pausa sozinha em $minutes min se continuar offline")
+                    if (mark != null) TripLog.add(ctx, "⏸ Uber offline: o tempo da jornada pausa sozinho em $minutes min se continuar offline")
                 }
                 tick(now)
             }
@@ -69,8 +70,8 @@ class OfflineShiftPause(
                 OverlayPrefs.setOfflinePausedShift(ctx, step.shift.startedAt)
                 val at = Format.time(m.since)
                 val minutes = ShiftMath.num(((now - m.since) / 60_000.0), 0)
-                notify("⏸ Jornada pausada sozinha: offline na Uber desde $at. Volta sozinha quando você ficar online")
-                TripLog.add(ctx, "⏸ Jornada pausada sozinha: offline desde $at ($minutes min); tempo e km contam até $at")
+                notify("⏸ Tempo da jornada pausado: offline na Uber desde $at. Km e custos continuam contando; volta sozinha quando você ficar online")
+                TripLog.add(ctx, "⏸ Jornada pausada sozinha (só o tempo): offline desde $at ($minutes min); tempo conta até $at, km e custos continuam")
             }
         }
     }

@@ -371,8 +371,9 @@ private fun OfflinePauseRow() {
     }
     Text(
         if (minutes > OfflinePause.OFF) {
-            "Ficou offline na Uber por mais de $minutes min: a jornada pausa sozinha, contando tempo e km só até " +
-                "a hora em que você ficou offline. Volta sozinha quando você ficar online ou começar uma corrida."
+            "Ficou offline na Uber por mais de $minutes min: o tempo da jornada pausa sozinho desde a hora em que " +
+                "você ficou offline. Os km e os custos continuam contando. Volta sozinha quando você ficar online " +
+                "ou começar uma corrida."
         } else {
             "Desligado: a jornada só pausa pelo ⏸ do ícone \"M\"."
         },
@@ -614,6 +615,7 @@ private fun ShiftCard(copilotRunning: Boolean) {
             SectionTitle(
                 when {
                     cur == null -> "Hoje"
+                    cur.paused && cur.kmWhilePaused -> "⏸ Tempo pausado · km contando"
                     cur.paused -> "⏸ Jornada pausada"
                     else -> "● Jornada rodando"
                 } + if (period != today) " · ${Format.day(period.from)}" else "",
@@ -689,7 +691,7 @@ private fun ShiftCard(copilotRunning: Boolean) {
                         style = dim, color = MappColors.Lilac,
                     )
                 }
-                if (cur != null && !cur.paused && !copilotRunning) {
+                if (cur != null && cur.countsKm && !copilotRunning) {
                     Text("⚠️ Copiloto parado: os km não estão sendo contados.", style = dim, color = MappColors.Warn)
                 }
             }
