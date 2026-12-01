@@ -33,6 +33,9 @@ object RideRatesStore {
     /** Mesma taxa lida de novo: o horário da base só anda a cada minuto (a tela é lida várias vezes por segundo). */
     private const val REFRESH_MS = 60_000L
 
+    /** Tamanho máximo da linha "tela:" do Registro. */
+    private const val SEEN_CHARS = 300
+
     private val _bases = MutableStateFlow(RateBases())
     private val _cancelled = MutableStateFlow<Set<Long>>(emptySet())
     private var prefs: SharedPreferences? = null
@@ -72,6 +75,8 @@ object RideRatesStore {
                 read.cancellation?.let { "cancelamento ${ShiftMath.num(it, 0)}%" },
             )
             TripLog.add(ctx, "📊 Perfil da Uber lido: ${parts.joinToString(" · ")} (as taxas do MApp partem daqui)")
+            // Textos da tela em volta dos rótulos: para conferir a leitura sem print (Registro).
+            if (read.seen.isNotEmpty()) TripLog.add(ctx, "   tela: " + read.seen.joinToString(" | ").take(SEEN_CHARS))
         }
     }
 

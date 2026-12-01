@@ -197,6 +197,41 @@ class RideRatesTest {
         assertEquals(UberRates(91.5, 0.0), RateScreen.read(Platform.UBER, listOf("Acceptance rate", "91,5%", "Cancellation rate", "0%")))
     }
 
+    @Test fun um_numero_nunca_vale_para_as_duas_taxas() {
+        // Cancelamento sem número próprio: não pega o da aceitação (era o erro de 01/12/2026).
+        val noCancelValue = listOf("Taxa de aceitação", "85%", "Taxa de cancelamento", "—", "Avaliação", "4,98")
+        assertEquals(UberRates(85.0, null), RateScreen.read(Platform.UBER, noCancelValue))
+        // Cabeçalho com as duas palavras não é rótulo de nenhuma.
+        assertNull(RateScreen.read(Platform.UBER, listOf("Aceitação e cancelamento", "85%")))
+        val withHeader = listOf("Taxas de aceitação e cancelamento", "Taxa de aceitação", "85%", "Taxa de cancelamento", "3%")
+        assertEquals(UberRates(85.0, 3.0), RateScreen.read(Platform.UBER, withHeader))
+        // Cancelamento antes, sem número, e a aceitação depois: o número é da aceitação só.
+        val cancelFirst = listOf("Taxa de cancelamento", "Taxa de aceitação", "85%", "Avaliação", "4,98")
+        assertEquals(UberRates(85.0, null), RateScreen.read(Platform.UBER, cancelFirst).let { it?.copy(seen = emptyList()) })
+    }
+
+    @Test fun rotulos_numa_linha_e_numeros_na_outra() {
+        val labelsFirst = listOf("Taxa de aceitação", "Taxa de cancelamento", "85%", "2%")
+        assertEquals(UberRates(85.0, 2.0), RateScreen.read(Platform.UBER, labelsFirst))
+        val valuesFirst = listOf("85%", "2%", "Taxa de aceitação", "Taxa de cancelamento")
+        assertEquals(UberRates(85.0, 2.0), RateScreen.read(Platform.UBER, valuesFirst))
+        // "Menos de 1%" da Uber vale meio por cento.
+        assertEquals(UberRates(85.0, 0.5), RateScreen.read(Platform.UBER, listOf("Taxa de aceitação", "85%", "Taxa de cancelamento", "Menos de 1%")))
+    }
+
+    @Test fun textos_em_volta_vao_para_o_registro() {
+        val r = RateScreen.read(Platform.UBER, listOf("Menu", "Perfil", "Seu desempenho", "Taxa de aceitação", "85%", "Taxa de cancelamento", "2%", "Avaliação", "4,98", "Ajuda"))!!
+        assertEquals(listOf("Menu", "Perfil", "Seu desempenho", "Taxa de aceitação", "85%", "Taxa de cancelamento", "2%", "Avaliação", "4,98"), r.seen)
+    }
+
+    @Test fun base_antiga_de_cancelamento_sai() {
+        // v1 podia ter o cancelamento com a % da aceitação: a aceitação fica, o cancelamento espera nova leitura.
+        val old = RateBases.decode("v1;a=85.0@1000;c=85.0@1000")
+        assertEquals(RateBase(85.0, 1_000L), old.acceptance)
+        assertNull(old.cancellation)
+        assertTrue(RateBases(RateBase(85.0, 1L), RateBase(2.0, 1L)).encode().startsWith("v2"))
+    }
+
     @Test fun requisito_do_uber_pro_e_explicacao_nao_sao_a_taxa() {
         assertNull(RateScreen.read(Platform.UBER, listOf("Taxa de aceitação mínima", "60%", "Taxa de cancelamento máxima", "10%")))
         assertNull(

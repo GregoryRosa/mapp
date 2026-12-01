@@ -21,8 +21,16 @@ data class RateOffer(val at: Long, val accepted: Boolean?, val cancelled: Boolea
 /** Taxa lida na tela do perfil da Uber, em % (0–100), e quando: a base para o MApp ficar igual ao app. */
 data class RateBase(val percent: Double, val at: Long)
 
-/** Taxas lidas numa tela da Uber (null = não estava na tela). */
-data class UberRates(val acceptance: Double?, val cancellation: Double?)
+/**
+ * Taxas lidas numa tela da Uber (null = não estava na tela). [seen] = textos da tela em volta dos
+ * rótulos, só para o Registro (calibrar a leitura sem print); fica fora da comparação.
+ */
+data class UberRates(val acceptance: Double?, val cancellation: Double?, val seen: List<String> = emptyList()) {
+    override fun equals(other: Any?): Boolean =
+        other is UberRates && other.acceptance == acceptance && other.cancellation == cancellation
+
+    override fun hashCode(): Int = 31 * acceptance.hashCode() + cancellation.hashCode()
+}
 
 /** Últimas leituras da Uber guardadas no aparelho (`overlay/RideRatesStore`). */
 data class RateBases(val acceptance: RateBase? = null, val cancellation: RateBase? = null) {
@@ -34,7 +42,7 @@ data class RateBases(val acceptance: RateBase? = null, val cancellation: RateBas
     )
 
     fun encode(): String = listOf(
-        "v1",
+        "v2",
         acceptance?.let { "a=${it.percent}@${it.at}" } ?: "a=",
         cancellation?.let { "c=${it.percent}@${it.at}" } ?: "c=",
     ).joinToString(";")
@@ -42,7 +50,8 @@ data class RateBases(val acceptance: RateBase? = null, val cancellation: RateBas
     companion object {
         fun decode(text: String?): RateBases {
             val parts = text?.split(';') ?: return RateBases()
-            if (parts.firstOrNull() != "v1") return RateBases()
+            val version = parts.firstOrNull()
+            if (version != "v1" && version != "v2") return RateBases()
             val map = parts.drop(1).mapNotNull { p ->
                 val i = p.indexOf('=')
                 if (i <= 0) null else p.substring(0, i) to p.substring(i + 1)
@@ -52,7 +61,9 @@ data class RateBases(val acceptance: RateBase? = null, val cancellation: RateBas
                 val percent = p.toDoubleOrNull()?.takeIf { it in 0.0..100.0 } ?: return null
                 return at.toLongOrNull()?.let { RateBase(percent, it) }
             }
-            return RateBases(base(map["a"]), base(map["c"]))
+            // v1 (até a 0.3 de 01/12/2026): o cancelamento podia vir com o número da aceitação (rótulo sem
+            // número próprio pegava o da linha de cima). Sai; a próxima leitura do perfil grava de novo.
+            return RateBases(base(map["a"]), if (version == "v1") null else base(map["c"]))
         }
     }
 }
@@ -230,11 +241,21 @@ object RideRates {
 /**
  * Taxas de aceitação e de cancelamento na tela do perfil da Uber (Menu → foto do perfil, onde a Uber
  * mostra "Taxa de aceitação" e "Taxa de cancelamento"), pela árvore de Acessibilidade. Ainda sem print
- * real: aceita o rótulo antes ou depois do número ("Taxa de aceitação", "85%" ou "85%", "Taxa de
- * aceitação") e os dois no mesmo texto ("Taxa de aceitação: 85%"). Requisito do Uber Pro na tela
- * ("Taxa de aceitação mínima 60%") não é a taxa do motorista e fica de fora. 99 e inDrive: null.
+ * real, então aceita os jeitos comuns de montar a tela: rótulo antes ou depois do número, os dois
+ * rótulos numa linha e os dois números na de baixo, e rótulo e número no mesmo texto ("Taxa de
+ * aceitação: 85%").
+ *
+ * **Um número nunca vale para as duas taxas** (pedido do dono, 01/12/2026: o cancelamento aparecia com
+ * a % da aceitação): com os dois rótulos na tela e exatamente dois números perto deles, eles vão na
+ * mesma ordem dos rótulos; senão cada rótulo pega o número colado nele que ainda não tem dono — o
+ * número logo depois de outro rótulo é dele, não do rótulo seguinte. Rótulo sem número próprio
+ * ("Taxa de cancelamento", "—") fica sem leitura: o MApp segue com a conta dele. Texto com as duas
+ * palavras ("Aceitação e cancelamento"), requisito do Uber Pro ("Taxa de aceitação mínima 60%") e
+ * explicação longa não são rótulo. 99 e inDrive: null.
  */
 object RateScreen {
+
+    private enum class Kind { ACCEPT, CANCEL }
 
     private val ACCEPT = listOf("taxa de aceitacao", "acceptance rate", "aceitacao")
     private val CANCEL = listOf("taxa de cancelamento", "cancellation rate", "cancelamento")
@@ -246,48 +267,103 @@ object RateScreen {
 
     private val PERCENT = Regex("""^(\d{1,3})(?:[.,](\d{1,2}))? ?%$""")
 
+    /** "< 1%" / "menos de 1%": a Uber arredondando para baixo; vale meio por cento. */
+    private val UNDER_ONE = Regex("""^(?:<|menos de|less than) ?1 ?%$""")
+
     /** Rótulo e número juntos: "taxa de aceitacao 85%", "taxa de aceitacao: 85 %". */
     private fun inline(label: String) = Regex("""^${Regex.escape(label)}[: ·-]*(\d{1,3})(?:[.,](\d{1,2}))? ?%$""")
 
     /** Texto longo (explicação) não é rótulo. */
     private const val MAX_LABEL = 40
 
+    /** Números a até esta distância dos rótulos entram na conta da ordem (rótulos numa linha, números na outra). */
+    private const val WINDOW = 2
+
     fun read(platform: Platform, texts: List<String>): UberRates? {
         if (platform != Platform.UBER) return null
         val norm = texts.map(::normalize)
-        val acceptance = valueFor(norm, ACCEPT)
-        val cancellation = valueFor(norm, CANCEL)
-        if (acceptance == null && cancellation == null) return null
-        return UberRates(acceptance, cancellation)
-    }
-
-    private fun valueFor(norm: List<String>, labels: List<String>): Double? {
-        norm.forEachIndexed { i, t ->
-            if (!isLabel(t, labels)) return@forEachIndexed
-            labels.firstNotNullOfOrNull { inline(it).matchEntire(t) }?.let { m -> return valueOf(m) }
-            val after = percent(norm.getOrNull(i + 1))
-            val before = percent(norm.getOrNull(i - 1))
-            val v = when {
-                after != null && before == null -> after
-                before != null && after == null -> before
-                // Número dos dois lados: rótulo depois do número quando o próximo par também é assim.
-                after != null && before != null ->
-                    if (isAnyLabel(norm.getOrNull(i + 2)) && !isAnyLabel(norm.getOrNull(i - 2))) before else after
-                else -> null
-            }
-            if (v != null) return v
+        val labels = Kind.entries.mapNotNull { kind ->
+            norm.indices.firstOrNull { kindOf(norm[it]) == kind }?.let { kind to it }
+        }.toMap()
+        if (labels.isEmpty()) return null
+        val values = HashMap<Kind, Double>()
+        // 1. Rótulo e número no mesmo texto.
+        labels.forEach { (kind, i) ->
+            labelsOf(kind).firstNotNullOfOrNull { inline(it).matchEntire(norm[i]) }?.let { m -> valueOf(m)?.let { values[kind] = it } }
         }
-        return null
+        val loose = labels.filterKeys { it !in values }
+        if (loose.isNotEmpty()) {
+            val used = HashSet<Int>()
+            // 2. Os dois rótulos e exatamente dois números perto: na ordem dos rótulos.
+            val ordered = if (loose.size == 2) inOrder(norm, loose) else null
+            if (ordered != null) {
+                values.putAll(ordered)
+            } else {
+                // 3. Cada rótulo com o número colado nele, sem repetir número.
+                loose.entries.sortedBy { it.value }.forEach { (kind, i) ->
+                    adjacent(norm, i, used)?.let { (j, v) -> used += j; values[kind] = v }
+                }
+            }
+        }
+        if (values.isEmpty()) return null
+        val from = (labels.values.minOrNull()!! - WINDOW - 1).coerceAtLeast(0)
+        val to = (labels.values.maxOrNull()!! + WINDOW + 1).coerceAtMost(texts.size - 1)
+        return UberRates(values[Kind.ACCEPT], values[Kind.CANCEL], texts.subList(from, to + 1).map { it.trim() })
     }
 
-    private fun isLabel(t: String, labels: List<String>): Boolean =
-        t.length <= MAX_LABEL && labels.any { t.contains(it) } && REQUIREMENT.none { t.contains(it) }
+    /** Os dois rótulos e exatamente dois números entre/em volta deles: 1º rótulo = 1º número. */
+    private fun inOrder(norm: List<String>, labels: Map<Kind, Int>): Map<Kind, Double>? {
+        val first = labels.values.min()
+        val last = labels.values.max()
+        val nums = (first - WINDOW..last + WINDOW)
+            .filter { it in norm.indices && it !in labels.values }
+            .mapNotNull { j -> percent(norm[j])?.let { j to it } }
+        if (nums.size != 2) return null
+        val kinds = labels.entries.sortedBy { it.value }.map { it.key }
+        return mapOf(kinds[0] to nums[0].second, kinds[1] to nums[1].second)
+    }
+
+    /**
+     * Número colado no rótulo [i]: o de depois, a não ser que ele seja do rótulo seguinte (tela "número,
+     * rótulo"); senão o de antes, a não ser que ele seja do rótulo de antes (tela "rótulo, número").
+     */
+    private fun adjacent(norm: List<String>, i: Int, used: Set<Int>): Pair<Int, Double>? {
+        fun at(j: Int) = if (j in norm.indices && j !in used) percent(norm[j]) else null
+        val after = at(i + 1)
+        val before = at(i - 1)
+        val afterBelongsToNext = isAnyLabel(norm.getOrNull(i + 2)) && before != null
+        val beforeBelongsToPrevious = isAnyLabel(norm.getOrNull(i - 2))
+        return when {
+            after != null && !afterBelongsToNext -> (i + 1) to after
+            before != null && !beforeBelongsToPrevious -> (i - 1) to before
+            after != null && before == null -> (i + 1) to after
+            else -> null
+        }
+    }
+
+    private fun labelsOf(kind: Kind) = if (kind == Kind.ACCEPT) ACCEPT else CANCEL
+
+    /** Qual rótulo é [t] (null = nenhum, ou os dois ao mesmo tempo, ou requisito/explicação). */
+    private fun kindOf(t: String): Kind? {
+        if (t.length > MAX_LABEL || REQUIREMENT.any { t.contains(it) }) return null
+        val accept = ACCEPT.any { t.contains(it) }
+        val cancel = CANCEL.any { t.contains(it) }
+        return when {
+            accept && !cancel -> Kind.ACCEPT
+            cancel && !accept -> Kind.CANCEL
+            else -> null
+        }
+    }
 
     /** Algum rótulo de texto (não número) — usado para ver a ordem rótulo/número da tela. */
     private fun isAnyLabel(t: String?): Boolean =
-        t != null && t.length <= MAX_LABEL && PERCENT.matchEntire(t) == null && t.any { it.isLetter() }
+        t != null && t.length <= MAX_LABEL && percent(t) == null && t.any { it.isLetter() }
 
-    private fun percent(t: String?): Double? = t?.let { PERCENT.matchEntire(it) }?.let(::valueOf)
+    private fun percent(t: String?): Double? {
+        if (t == null) return null
+        if (UNDER_ONE.matches(t)) return 0.5
+        return PERCENT.matchEntire(t)?.let(::valueOf)
+    }
 
     private fun valueOf(m: MatchResult): Double? {
         val whole = m.groupValues[1].toIntOrNull() ?: return null
@@ -299,8 +375,8 @@ object RateScreen {
     private fun normalize(s: String): String =
         Normalizer.normalize(s.lowercase(), Normalizer.Form.NFD)
             .replace(Regex("\\p{M}+"), "")
-            .replace(' ', ' ')
-            .replace(' ', ' ')
+            .replace('\u00A0', ' ')
+            .replace('\u202F', ' ')
             .replace(Regex("\\s+"), " ")
             .trim()
             .trimEnd('.', ',', ';')
