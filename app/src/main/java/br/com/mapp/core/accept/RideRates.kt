@@ -26,9 +26,9 @@ data class RateOffer(
 
 /**
  * Quem cancelou a corrida aceita (aviso "Quem cancelou?" do copiloto): [DRIVER] = o motorista (conta na
- * taxa de cancelamento); [RIDER] = o passageiro (a Uber não conta: fica fora da taxa de cancelamento e
- * continua aceita na de aceitação); [ASKING] = aviso na tela, sem resposta ainda (conta como do
- * motorista, sem aviso de limite, até responder ou o aviso sumir).
+ * taxa de cancelamento); [RIDER] = o passageiro (a Uber chama de "cancelamento protegido": a viagem
+ * continua entre as aceitas, mas não conta como cancelada); [ASKING] = aviso na tela, sem resposta ainda
+ * (conta como do motorista, sem aviso de limite, até responder ou o aviso sumir).
  */
 enum class CancelBy(val code: Char) {
     DRIVER('d'),
@@ -52,14 +52,50 @@ enum class CancelBy(val code: Char) {
     }
 }
 
-/** Taxa lida na tela do perfil da Uber, em % (0–100), e quando: a base para o MApp ficar igual ao app. */
-data class RateBase(val percent: Double, val at: Long)
+/**
+ * Uma taxa lida numa tela da Uber: [percent] (0–100) e, na **página de detalhes** do indicador, as
+ * contagens das últimas 100 — [hits] de [size] ("Aceitas 56" de "Solicitações de viagem exclusivas
+ * 100"; "Viagens canceladas 6" de "Viagens aceitas 100") — e das últimas 10 ([recentHits] de
+ * [recentSize]: "7/10 últimas 10 solicitações exclusivas").
+ */
+data class RateReading(
+    val percent: Double,
+    val hits: Int? = null,
+    val size: Int? = null,
+    val recentHits: Int? = null,
+    val recentSize: Int? = null,
+) {
+    fun base(at: Long) = RateBase(percent, at, hits, size, recentHits, recentSize)
+}
+
+/** Taxa lida na Uber e quando ([RateReading] + horário): a base para o MApp ficar igual ao app. */
+data class RateBase(
+    val percent: Double,
+    val at: Long,
+    val hits: Int? = null,
+    val size: Int? = null,
+    val recentHits: Int? = null,
+    val recentSize: Int? = null,
+) {
+    /** Leitura com a contagem (página de detalhes), não só a %. */
+    val counted: Boolean get() = hits != null && size != null
+
+    /** Mesma leitura, sem olhar o horário. */
+    fun sameReading(other: RateBase?): Boolean = other != null && copy(at = 0) == other.copy(at = 0)
+
+    fun describe(): String = "${percent.roundToInt()}%" +
+        (if (counted) " ($hits de $size" + (recentHits?.let { "; últimas $recentSize: $it" } ?: "") + ")" else "")
+}
 
 /**
  * Taxas lidas numa tela da Uber (null = não estava na tela). [seen] = textos da tela em volta dos
  * rótulos, só para o Registro (calibrar a leitura sem print); fica fora da comparação.
  */
-data class UberRates(val acceptance: Double?, val cancellation: Double?, val seen: List<String> = emptyList()) {
+data class UberRates(val acceptance: RateReading?, val cancellation: RateReading?, val seen: List<String> = emptyList()) {
+    /** Só as % (tela do perfil, sem contagem). */
+    constructor(acceptance: Double?, cancellation: Double?) :
+        this(acceptance?.let { RateReading(it) }, cancellation?.let { RateReading(it) })
+
     override fun equals(other: Any?): Boolean =
         other is UberRates && other.acceptance == acceptance && other.cancellation == cancellation
 
@@ -69,36 +105,68 @@ data class UberRates(val acceptance: Double?, val cancellation: Double?, val see
 /** Últimas leituras da Uber guardadas no aparelho (`overlay/RideRatesStore`). */
 data class RateBases(val acceptance: RateBase? = null, val cancellation: RateBase? = null) {
 
-    /** Leitura nova: cada taxa lida vira a base, com o horário da leitura. */
+    /**
+     * Leitura nova: cada taxa lida vira a base, com o horário da leitura. Só a % (tela do perfil) igual à
+     * da base com contagem (página de detalhes) não troca a base — a contagem diz mais.
+     */
     fun with(read: UberRates, now: Long): RateBases = RateBases(
-        acceptance = read.acceptance?.let { RateBase(it, now) } ?: acceptance,
-        cancellation = read.cancellation?.let { RateBase(it, now) } ?: cancellation,
+        acceptance = pick(acceptance, read.acceptance, now),
+        cancellation = pick(cancellation, read.cancellation, now),
     )
 
+    private fun pick(old: RateBase?, read: RateReading?, now: Long): RateBase? = when {
+        read == null -> old
+        read.hits == null && old != null && old.counted && old.percent.roundToInt() == read.percent.roundToInt() -> old
+        else -> read.base(now)
+    }
+
+    /** Texto do Registro: "aceitação 56% (56 de 100; últimas 10: 7)". */
+    fun describe(): String = listOfNotNull(
+        acceptance?.let { "aceitação " + it.describe() },
+        cancellation?.let { "cancelamento " + it.describe() },
+    ).joinToString(" · ")
+
     fun encode(): String = listOf(
-        "v2",
-        acceptance?.let { "a=${it.percent}@${it.at}" } ?: "a=",
-        cancellation?.let { "c=${it.percent}@${it.at}" } ?: "c=",
+        "v3",
+        "a=" + (acceptance?.let(::encodeBase) ?: ""),
+        "c=" + (cancellation?.let(::encodeBase) ?: ""),
     ).joinToString(";")
 
     companion object {
         fun decode(text: String?): RateBases {
             val parts = text?.split(';') ?: return RateBases()
             val version = parts.firstOrNull()
-            if (version != "v1" && version != "v2") return RateBases()
+            if (version != "v1" && version != "v2" && version != "v3") return RateBases()
             val map = parts.drop(1).mapNotNull { p ->
                 val i = p.indexOf('=')
                 if (i <= 0) null else p.substring(0, i) to p.substring(i + 1)
             }.toMap()
             fun base(s: String?): RateBase? {
-                val (p, at) = s?.split('@')?.takeIf { it.size == 2 } ?: return null
+                val (p, rest) = s?.split('@')?.takeIf { it.size == 2 } ?: return null
                 val percent = p.toDoubleOrNull()?.takeIf { it in 0.0..100.0 } ?: return null
-                return at.toLongOrNull()?.let { RateBase(percent, it) }
+                // v3: "56.0@1700000000000#56/100~7/10" (contagem e últimas 10 são opcionais).
+                val at = rest.substringBefore('#').substringBefore('~').toLongOrNull() ?: return null
+                fun pair(tag: Char): Pair<Int, Int>? {
+                    val i = rest.indexOf(tag).takeIf { it >= 0 } ?: return null
+                    val (h, n) = rest.substring(i + 1).takeWhile { it.isDigit() || it == '/' }.split('/')
+                        .takeIf { it.size == 2 } ?: return null
+                    val hits = h.toIntOrNull() ?: return null
+                    val size = n.toIntOrNull()?.takeIf { it > 0 && hits in 0..it } ?: return null
+                    return hits to size
+                }
+                val counts = pair('#')
+                val recent = pair('~')
+                return RateBase(percent, at, counts?.first, counts?.second, recent?.first, recent?.second)
             }
             // v1 (até a 0.3 de 01/12/2026): o cancelamento podia vir com o número da aceitação (rótulo sem
             // número próprio pegava o da linha de cima). Sai; a próxima leitura do perfil grava de novo.
             return RateBases(base(map["a"]), if (version == "v1") null else base(map["c"]))
         }
+
+        private fun encodeBase(b: RateBase): String =
+            "${b.percent}@${b.at}" +
+                (if (b.hits != null && b.size != null) "#${b.hits}/${b.size}" else "") +
+                (if (b.recentHits != null && b.recentSize != null) "~${b.recentHits}/${b.recentSize}" else "")
     }
 }
 
@@ -140,12 +208,14 @@ enum class RateTone { NONE, GOOD, NEAR, BAD }
  * corrida (marca do histórico), **não aceita** quando já não pode mais virar corrida (o
  * acompanhamento do aceite — `TripMatcher.canStillCount` — desistiu dela: recusada ou expirada) e
  * fica **pendente** enquanto ainda pode (ex.: aceita durante outra viagem, contada só quando a atual
- * acaba). **Cancelada** = aceita que acabou sem embarque (o MApp não sabe quem cancelou: o
- * cancelamento do passageiro entra também — a leitura da Uber acerta).
+ * acaba). **Cancelada** = aceita que acabou sem embarque: do motorista conta; a do passageiro
+ * ("cancelamento protegido" na Uber) fica entre as aceitas sem contar como cancelada.
  *
- * **Igual ao app da Uber:** com a taxa lida na tela do perfil da Uber ([RateBase]), a conta parte dela:
- * das 100 da janela, as `100 − n` mais antigas ficam com a % da Uber e as `n` decisões vistas depois
- * da leitura entram com o resultado real (com 100 ou mais depois da leitura, só as vistas).
+ * **Igual ao app da Uber:** com a taxa lida na Uber ([RateBase]), a conta parte dela. A janela é uma
+ * fila de 100: cada decisão nova entra e empurra para fora a mais antiga (a "101ª"). Lida na página de
+ * detalhes, a base traz a contagem exata e as últimas 10; quando as últimas decisões vistas pelo MApp
+ * batem com elas, essas o MApp sabe quais são ([knownTail]) e as mais antigas, que ele não viu, saem
+ * na média delas. Com 100 decisões ou mais depois da leitura, só as vistas.
  */
 object RideRates {
     /** Janela da Uber: últimas 100 solicitações. */
@@ -193,25 +263,54 @@ object RideRates {
 
     /**
      * Taxa de cancelamento: das aceitas (mesmo canceladas depois), as canceladas pelo motorista. A
-     * cancelada pelo passageiro fica fora (a Uber diz que ela não afeta a taxa).
+     * cancelada pelo passageiro continua entre as aceitas e não conta como cancelada — na Uber, "Viagens
+     * aceitas 100" = concluídas + canceladas + cancelamentos protegidos.
      */
     fun cancellation(offers: List<RateOffer>, base: RateBase?): RideRate {
-        val took = offers.sortedBy { it.at }.distinctBy { it.at }.filter { it.took && !it.riderCancelled }
+        val took = offers.sortedBy { it.at }.distinctBy { it.at }.filter { it.took }
         return windowed(took, base, 0) { it.cancelled }
     }
 
     private fun windowed(decided: List<RateOffer>, base: RateBase?, pending: Int, hit: (RateOffer) -> Boolean): RideRate {
         if (base != null) {
+            val size = base.size?.takeIf { it > 0 } ?: WINDOW
             val after = decided.filter { it.at > base.at }
-            if (after.size < WINDOW) {
-                val h = after.count(hit)
-                val estimated = base.percent / 100.0 * (WINDOW - after.size) + h
-                return RideRate(estimated / WINDOW * 100.0, h, after.size, base, pending)
+            if (after.size < size) {
+                val baseHits = base.hits?.toDouble() ?: (base.percent / 100.0 * size)
+                val tail = knownTail(decided.filter { it.at <= base.at }, base, size, baseHits, hit)
+                val tailHits = tail.count(hit)
+                val unknown = size - tail.size
+                val hits = if (after.size <= unknown) {
+                    // As que o MApp não viu saem primeiro, na média delas.
+                    val unknownLeft = if (unknown > 0) (baseHits - tailHits) * (unknown - after.size) / unknown else 0.0
+                    unknownLeft + tailHits + after.count(hit)
+                } else {
+                    // Já saíram todas as não vistas: a janela é toda conhecida.
+                    (tail + after).takeLast(size).count(hit).toDouble()
+                }
+                return RideRate(hits / size * 100.0, after.count(hit), after.size, base, pending)
             }
         }
         val last = decided.takeLast(WINDOW)
         val h = last.count(hit)
         return RideRate(if (last.isEmpty()) null else h * 100.0 / last.size, h, last.size, null, pending)
+    }
+
+    /**
+     * Decisões vistas pelo MApp antes da leitura que dá para afirmar que são as últimas da janela da
+     * Uber, da mais antiga para a mais nova: todas as [size] últimas quando a contagem bate exatamente
+     * com a da Uber (e as últimas 10 também); senão só as últimas 10, se baterem com o "7/10" da página;
+     * senão nenhuma (todas saem pela média).
+     */
+    fun knownTail(before: List<RateOffer>, base: RateBase, size: Int, baseHits: Double, hit: (RateOffer) -> Boolean): List<RateOffer> {
+        val recentSize = base.recentSize ?: return emptyList()
+        val recentHits = base.recentHits ?: return emptyList()
+        if (before.size < recentSize || before.takeLast(recentSize).count(hit) != recentHits) return emptyList()
+        val full = before.takeLast(size)
+        if (base.counted && full.size == size && full.count(hit) == base.hits) return full
+        val tail = before.takeLast(recentSize)
+        val unknownHits = baseHits - recentHits
+        return if (unknownHits >= 0 && unknownHits <= size - recentSize) tail else emptyList()
     }
 
     /**
@@ -316,9 +415,19 @@ object RateScreen {
     /** Números a até esta distância dos rótulos entram na conta da ordem (rótulos numa linha, números na outra). */
     private const val WINDOW = 2
 
+    /** Textos em volta do título da página de detalhes que vão para o Registro. */
+    private const val DETAIL_SPAN = 12
+
+    /** Contagens da página de detalhes (a janela da Uber é de 100). */
+    private const val MAX_COUNT = 1000
+    private val COUNT = Regex("""^\d{1,4}$""")
+    private val FRACTION = Regex("""^(\d{1,3}) ?/ ?(\d{1,3})""")
+
     fun read(platform: Platform, texts: List<String>): UberRates? {
         if (platform != Platform.UBER) return null
         val norm = texts.map(::normalize)
+        // Página de detalhes do indicador (contagem das últimas 100): vale mais que a % solta.
+        val details = Kind.entries.mapNotNull { kind -> detail(norm, kind)?.let { kind to it } }.toMap()
         val labels = Kind.entries.mapNotNull { kind ->
             norm.indices.firstOrNull { kindOf(norm[it]) == kind }?.let { kind to it }
         }.toMap()
@@ -342,10 +451,66 @@ object RateScreen {
                 }
             }
         }
-        if (values.isEmpty()) return null
-        val from = (labels.values.minOrNull()!! - WINDOW - 1).coerceAtLeast(0)
-        val to = (labels.values.maxOrNull()!! + WINDOW + 1).coerceAtMost(texts.size - 1)
-        return UberRates(values[Kind.ACCEPT], values[Kind.CANCEL], texts.subList(from, to + 1).map { it.trim() })
+        fun reading(kind: Kind) = details[kind] ?: values[kind]?.let { RateReading(it) }
+        val acceptance = reading(Kind.ACCEPT)
+        val cancellation = reading(Kind.CANCEL)
+        if (acceptance == null && cancellation == null) return null
+        val span = if (details.isEmpty()) WINDOW + 1 else DETAIL_SPAN
+        val from = (labels.values.minOrNull()!! - span).coerceAtLeast(0)
+        val to = (labels.values.maxOrNull()!! + span).coerceAtMost(texts.size - 1)
+        return UberRates(acceptance, cancellation, texts.subList(from, to + 1).map { it.trim() })
+    }
+
+    // ------------------------------------------------------------------ página de detalhes
+
+    /**
+     * Página de detalhes do indicador (print de 01/12/2026): título "Taxa de aceitação" / "Taxa de
+     * cancelamento", "7/10 últimas 10 solicitações exclusivas" (ou "1/10 últimas 10 viagens aceitas") e
+     * as linhas com número — aceitação: "Solicitações de viagem exclusivas 100", "Aceitas 56",
+     * "Recusadas 44"; cancelamento: "Viagens aceitas 100", "Viagens concluídas 87", "Viagens canceladas
+     * 6", "Cancelamentos protegidos 7". A % vem da contagem (exata), não do número grande.
+     */
+    private fun detail(norm: List<String>, kind: Kind): RateReading? {
+        val title = if (kind == Kind.ACCEPT) "taxa de aceitacao" else "taxa de cancelamento"
+        if (norm.none { it == title }) return null
+        val hits: Int
+        val size: Int
+        if (kind == Kind.ACCEPT) {
+            val yes = row(norm) { it == "aceitas" }
+            val no = row(norm) { it == "recusadas" }
+            val total = row(norm) { it.startsWith("solicitacoes de viagem") || it == "solicitacoes exclusivas" }
+            size = total ?: if (yes != null && no != null) yes + no else return null
+            hits = yes ?: no?.let { size - it } ?: return null
+        } else {
+            val cancelled = row(norm) { it == "viagens canceladas" } ?: return null
+            val done = row(norm) { it == "viagens concluidas" }
+            val shielded = row(norm) { it.startsWith("cancelamentos protegidos") }
+            size = row(norm) { it == "viagens aceitas" }
+                ?: if (done != null) done + cancelled + (shielded ?: 0) else return null
+            hits = cancelled
+        }
+        if (size !in 1..MAX_COUNT || hits !in 0..size) return null
+        val recent = recent(norm, if (kind == Kind.ACCEPT) "solicitacoes" else "viagens aceitas")
+        return RateReading(hits * 100.0 / size, hits, size, recent?.first, recent?.second)
+    }
+
+    /** Número da linha [label]: o texto inteiro logo depois do rótulo (até 2 adiante — ícone no meio). */
+    private fun row(norm: List<String>, label: (String) -> Boolean): Int? {
+        val i = norm.indexOfFirst(label).takeIf { it >= 0 } ?: return null
+        return (i + 1..i + 2).firstNotNullOfOrNull { j -> norm.getOrNull(j)?.let { COUNT.matchEntire(it) }?.value?.toIntOrNull() }
+    }
+
+    /** "7/10 últimas 10 solicitações exclusivas" (num texto só ou "7/10" + "últimas 10 …"). */
+    private fun recent(norm: List<String>, about: String): Pair<Int, Int>? {
+        norm.forEachIndexed { i, t ->
+            val m = FRACTION.find(t) ?: return@forEachIndexed
+            val rest = t.substring(m.range.last + 1).trim().ifEmpty { norm.getOrNull(i + 1).orEmpty() }
+            if (!rest.startsWith("ultimas") || !rest.contains(about)) return@forEachIndexed
+            val h = m.groupValues[1].toInt()
+            val n = m.groupValues[2].toInt()
+            if (n in 1..MAX_COUNT && h in 0..n) return h to n
+        }
+        return null
     }
 
     /** Os dois rótulos e exatamente dois números entre/em volta deles: 1º rótulo = 1º número. */

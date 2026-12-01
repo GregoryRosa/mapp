@@ -3,6 +3,7 @@ package br.com.mapp.core
 import br.com.mapp.core.accept.CancelBy
 import br.com.mapp.core.accept.RateBase
 import br.com.mapp.core.accept.RateBases
+import br.com.mapp.core.accept.RateReading
 import br.com.mapp.core.accept.RateOffer
 import br.com.mapp.core.accept.RateScreen
 import br.com.mapp.core.accept.RateTone
@@ -137,15 +138,15 @@ class RideRatesTest {
         assertNull(RideRates.cancellation(listOf(RateOffer(1, null)), null).percent)
     }
 
-    @Test fun cancelado_pelo_passageiro_fica_fora_do_cancelamento() {
+    @Test fun cancelado_pelo_passageiro_e_aceita_que_nao_conta_como_cancelada() {
         val list = listOf(
             RateOffer(1, true), RateOffer(2, null, cancelled = true), RateOffer(3, null, riderCancelled = true),
             RateOffer(4, true), RateOffer(5, null),
         )
-        // Cancelamento: das aceitas sem a do passageiro (1, 2, 4), 1 cancelada.
+        // Cancelamento: como na Uber (aceitas = concluídas + canceladas + protegidas), 1 de 4.
         val c = RideRates.cancellation(list, null)
         assertEquals(1, c.hits)
-        assertEquals(3, c.count)
+        assertEquals(4, c.count)
         // Aceitação: a do passageiro continua aceita (1, 2, 3, 4 de 5) e nunca fica pendente.
         val a = RideRates.acceptance(list, { it == 3L }, null)
         assertEquals(4, a.hits)
@@ -254,7 +255,87 @@ class RideRatesTest {
         val old = RateBases.decode("v1;a=85.0@1000;c=85.0@1000")
         assertEquals(RateBase(85.0, 1_000L), old.acceptance)
         assertNull(old.cancellation)
-        assertTrue(RateBases(RateBase(85.0, 1L), RateBase(2.0, 1L)).encode().startsWith("v2"))
+        assertTrue(RateBases(RateBase(85.0, 1L), RateBase(2.0, 1L)).encode().startsWith("v3"))
+    }
+
+    // ------------------------------------------------------------------ páginas de detalhes (prints de 01/12/2026)
+
+    private val acceptanceDetail = listOf(
+        "Você está online", "Voltar", "56%", "Taxa de aceitação", "7/10", "últimas 10 solicitações exclusivas",
+        "Com base nas suas últimas 100 solicitações exclusivas",
+        "Solicitações de viagem exclusivas", "100", "Aceitas", "56", "Recusadas", "44",
+        "Cálculo da taxa de aceitação", "Importância da taxa de aceitação", "Página inicial", "Menu",
+    )
+
+    private val cancellationDetail = listOf(
+        "Você está online", "Voltar", "6%", "Taxa de cancelamento", "1/10 últimas 10 viagens aceitas",
+        "Com base nas suas últimas 100 solicitações aceitas",
+        "Viagens aceitas", "100", "Viagens concluídas", "87", "Viagens canceladas", "6", "Cancelamentos protegidos", "7",
+        "Cálculo da taxa de cancelamentos", "Importância da taxa de cancelamentos", "Menu",
+    )
+
+    @Test fun detalhes_da_aceitacao() {
+        val r = RateScreen.read(Platform.UBER, acceptanceDetail)!!
+        assertEquals(RateReading(56.0, 56, 100, 7, 10), r.acceptance)
+        assertNull(r.cancellation)
+        // Sem a linha do total: soma aceitas + recusadas.
+        val noTotal = acceptanceDetail - setOf("Solicitações de viagem exclusivas", "100")
+        assertEquals(RateReading(56.0, 56, 100, 7, 10), RateScreen.read(Platform.UBER, noTotal)!!.acceptance)
+    }
+
+    @Test fun detalhes_do_cancelamento() {
+        val r = RateScreen.read(Platform.UBER, cancellationDetail)!!
+        assertEquals(RateReading(6.0, 6, 100, 1, 10), r.cancellation)
+        assertNull(r.acceptance)
+        // Sem "Viagens aceitas": concluídas + canceladas + protegidas.
+        val noTotal = cancellationDetail.filterIndexed { i, _ -> i != 6 && i != 7 }
+        assertEquals(RateReading(6.0, 6, 100, 1, 10), RateScreen.read(Platform.UBER, noTotal)!!.cancellation)
+    }
+
+    @Test fun base_com_contagem_guardada_e_nao_trocada_pela_porcentagem_solta() {
+        val read = RateScreen.read(Platform.UBER, acceptanceDetail)!!
+        val b = RateBases().with(read, 1_000L)
+        assertEquals(RateBase(56.0, 1_000L, 56, 100, 7, 10), b.acceptance)
+        assertEquals(b, RateBases.decode(b.encode()))
+        // Perfil com a mesma % (sem contagem) não troca a base contada; % diferente troca.
+        assertEquals(b, b.with(UberRates(56.0, null), 2_000L))
+        assertEquals(RateBase(55.0, 2_000L), b.with(UberRates(55.0, null), 2_000L).acceptance)
+        // v2 continua lendo.
+        assertEquals(RateBase(85.0, 5L), RateBases.decode("v2;a=85.0@5;c=").acceptance)
+    }
+
+    /** 100 decisões antigas + as últimas 10 com [last10] aceitas: aceitas no total = [total]. */
+    private fun history(total: Int, last10: Int): List<RateOffer> {
+        val old = 90
+        val oldAccepted = total - last10
+        return (0 until old).map { RateOffer(it.toLong(), if (it < oldAccepted) true else null) } +
+            (0 until 10).map { RateOffer(1_000L + it, if (it < last10) true else null) }
+    }
+
+    @Test fun a_101a_que_sai_e_conhecida_quando_o_mapp_bate_com_a_uber() {
+        // Uber: 56 de 100, 7 das últimas 10. O MApp viu as mesmas 100: as 56 aceitas são as mais antigas.
+        val before = history(total = 56, last10 = 7)
+        val base = RateBase(56.0, 5_000L, 56, 100, 7, 10)
+        assertEquals(before.takeLast(100), RideRates.knownTail(before, base, 100, 56.0) { it.took })
+        // 1 recusa depois da leitura: sai a mais antiga, que era aceita → 55%.
+        val r = RideRates.acceptance(before + RateOffer(6_000, false), { false }, base)
+        assertEquals(55.0, r.percent!!, 0.001)
+        // Sem saber quais (só a %): sai na média (0,56) → 55,44%.
+        val avg = RideRates.acceptance(before + RateOffer(6_000, false), { false }, RateBase(56.0, 5_000L))
+        assertEquals(55.44, avg.percent!!, 0.001)
+    }
+
+    @Test fun so_as_ultimas_10_conhecidas_quando_o_resto_nao_bate() {
+        // O MApp não viu tudo (copiloto desligado): as 100 dele dão 60, mas as últimas 10 batem (7).
+        val before = history(total = 60, last10 = 7)
+        val base = RateBase(56.0, 5_000L, 56, 100, 7, 10)
+        val tail = RideRates.knownTail(before, base, 100, 56.0) { it.took }
+        assertEquals(before.takeLast(10), tail)
+        // Últimas 10 diferentes: nada conhecido.
+        assertEquals(emptyList<RateOffer>(), RideRates.knownTail(history(56, 6), base, 100, 56.0) { it.took })
+        // 1 aceita depois: das 90 não vistas (49 aceitas) sai 1 na média → 49 × 89/90 + 7 + 1.
+        val r = RideRates.acceptance(before + RateOffer(6_000, true), { false }, base)
+        assertEquals((49.0 * 89 / 90 + 8), r.percent!!, 0.001)
     }
 
     @Test fun requisito_do_uber_pro_e_explicacao_nao_sao_a_taxa() {
