@@ -1,5 +1,6 @@
 package br.com.mapp.core
 
+import br.com.mapp.core.accept.CancelBy
 import br.com.mapp.core.accept.RateBase
 import br.com.mapp.core.accept.RateBases
 import br.com.mapp.core.accept.RateOffer
@@ -134,6 +135,30 @@ class RideRatesTest {
         assertEquals(4, r.count)
         assertEquals(25.0, r.percent!!, 0.001)
         assertNull(RideRates.cancellation(listOf(RateOffer(1, null)), null).percent)
+    }
+
+    @Test fun cancelado_pelo_passageiro_fica_fora_do_cancelamento() {
+        val list = listOf(
+            RateOffer(1, true), RateOffer(2, null, cancelled = true), RateOffer(3, null, riderCancelled = true),
+            RateOffer(4, true), RateOffer(5, null),
+        )
+        // Cancelamento: das aceitas sem a do passageiro (1, 2, 4), 1 cancelada.
+        val c = RideRates.cancellation(list, null)
+        assertEquals(1, c.hits)
+        assertEquals(3, c.count)
+        // Aceitação: a do passageiro continua aceita (1, 2, 3, 4 de 5) e nunca fica pendente.
+        val a = RideRates.acceptance(list, { it == 3L }, null)
+        assertEquals(4, a.hits)
+        assertEquals(5, a.count)
+        assertEquals(0, a.pending)
+    }
+
+    @Test fun quem_cancelou_guardado() {
+        val marks = mapOf(10L to CancelBy.DRIVER, 20L to CancelBy.RIDER, 30L to CancelBy.ASKING)
+        assertEquals(marks, CancelBy.decode(CancelBy.encode(marks)))
+        // Versão antiga (só o horário) = do motorista; lixo sai.
+        assertEquals(mapOf(5L to CancelBy.DRIVER, 6L to CancelBy.DRIVER), CancelBy.decode("5,6,abc,"))
+        assertEquals(emptyMap<Long, CancelBy>(), CancelBy.decode(null))
     }
 
     @Test fun cancelamento_com_base_da_uber() {

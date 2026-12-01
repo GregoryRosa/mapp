@@ -2,6 +2,7 @@ package br.com.mapp.overlay
 
 import android.content.Context
 import android.content.SharedPreferences
+import br.com.mapp.core.accept.CancelBy
 import br.com.mapp.core.accept.RateBases
 import br.com.mapp.core.accept.UberRates
 import br.com.mapp.core.bus.OfferBus
@@ -19,8 +20,10 @@ import kotlinx.coroutines.launch
  * - [bases]: última taxa de aceitação e de cancelamento lida na tela do perfil da Uber (com o horário);
  *   chega pelo [OfferBus.uberRates] — escutado desde a abertura do processo ([watch], em `MappApp`),
  *   então vale também com o copiloto parado;
- * - [cancelled]: ofertas aceitas que acabaram canceladas (horário da 1ª leitura), porque o histórico tira
- *   a marca de aceita delas e a Uber ainda conta o aceite.
+ * - [cancelled]: ofertas aceitas que acabaram canceladas (horário da 1ª leitura) e quem cancelou
+ *   ([CancelBy], resposta do aviso "Quem cancelou?"), porque o histórico tira a marca de aceita delas e
+ *   a Uber ainda conta o aceite. Pergunta sem resposta que sobrou de antes (copiloto reaberto) vira do
+ *   motorista.
  */
 object RideRatesStore {
     private const val NAME = "mapp_ride_rates"
@@ -37,14 +40,14 @@ object RideRatesStore {
     private const val SEEN_CHARS = 300
 
     private val _bases = MutableStateFlow(RateBases())
-    private val _cancelled = MutableStateFlow<Set<Long>>(emptySet())
+    private val _cancelled = MutableStateFlow<Map<Long, CancelBy>>(emptyMap())
     private var prefs: SharedPreferences? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var started = false
 
     fun bases(ctx: Context): StateFlow<RateBases> { load(ctx); return _bases.asStateFlow() }
 
-    fun cancelled(ctx: Context): StateFlow<Set<Long>> { load(ctx); return _cancelled.asStateFlow() }
+    fun cancelled(ctx: Context): StateFlow<Map<Long, CancelBy>> { load(ctx); return _cancelled.asStateFlow() }
 
     /** Chamado uma vez em `MappApp.onCreate`. */
     fun watch(app: Context) {
@@ -80,14 +83,20 @@ object RideRatesStore {
         }
     }
 
-    /** Corrida aceita que acabou cancelada (busca sem embarque): [offerAt] = 1ª leitura da oferta. */
+    /**
+     * Corrida aceita que acabou cancelada (busca sem embarque): [offerAt] = 1ª leitura da oferta, [by] =
+     * quem cancelou ([CancelBy.ASKING] enquanto o aviso pergunta).
+     */
     @Synchronized
-    fun markCancelled(ctx: Context, offerAt: Long) {
+    fun markCancelled(ctx: Context, offerAt: Long, by: CancelBy) {
         load(ctx)
-        if (offerAt in _cancelled.value) return
-        val next = (_cancelled.value + offerAt).sortedDescending().take(MAX_CANCELLED).toSet()
+        if (_cancelled.value[offerAt] == by) return
+        val next = (_cancelled.value + (offerAt to by)).entries
+            .sortedByDescending { it.key }
+            .take(MAX_CANCELLED)
+            .associate { it.key to it.value }
         _cancelled.value = next
-        prefs?.edit()?.putString(KEY_CANCELLED, next.joinToString(","))?.apply()
+        prefs?.edit()?.putString(KEY_CANCELLED, CancelBy.encode(next))?.apply()
     }
 
     @Synchronized
@@ -96,6 +105,7 @@ object RideRatesStore {
         val p = ctx.applicationContext.getSharedPreferences(NAME, Context.MODE_PRIVATE)
         prefs = p
         _bases.value = RateBases.decode(p.getString(KEY_BASES, null))
-        _cancelled.value = p.getString(KEY_CANCELLED, null).orEmpty().split(',').mapNotNull { it.toLongOrNull() }.toSet()
+        _cancelled.value = CancelBy.decode(p.getString(KEY_CANCELLED, null))
+            .mapValues { (_, by) -> if (by == CancelBy.ASKING) CancelBy.DRIVER else by }
     }
 }

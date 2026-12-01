@@ -10,12 +10,46 @@ import kotlin.math.roundToInt
 /**
  * Oferta da Uber nas taxas de aceitação e cancelamento: [at] = 1ª leitura (a identidade da oferta no
  * histórico), [accepted] = marca do histórico (true = virou corrida; false = recusada à mão no
- * Histórico; null = sem marca), [cancelled] = aceita e cancelada depois (busca que acabou sem
- * embarque — o histórico tira a marca de aceita dela, por isso vem à parte).
+ * Histórico; null = sem marca), [cancelled] = aceita e cancelada depois pelo motorista (ou sem resposta
+ * de quem cancelou), [riderCancelled] = aceita e cancelada pelo passageiro (resposta no aviso "Quem
+ * cancelou?"). As duas vêm à parte porque o histórico tira a marca de aceita da corrida cancelada.
  */
-data class RateOffer(val at: Long, val accepted: Boolean?, val cancelled: Boolean = false) {
+data class RateOffer(
+    val at: Long,
+    val accepted: Boolean?,
+    val cancelled: Boolean = false,
+    val riderCancelled: Boolean = false,
+) {
     /** Aceita (mesmo que cancelada depois): a Uber conta como aceita na taxa de aceitação. */
-    val took: Boolean get() = accepted == true || cancelled
+    val took: Boolean get() = accepted == true || cancelled || riderCancelled
+}
+
+/**
+ * Quem cancelou a corrida aceita (aviso "Quem cancelou?" do copiloto): [DRIVER] = o motorista (conta na
+ * taxa de cancelamento); [RIDER] = o passageiro (a Uber não conta: fica fora da taxa de cancelamento e
+ * continua aceita na de aceitação); [ASKING] = aviso na tela, sem resposta ainda (conta como do
+ * motorista, sem aviso de limite, até responder ou o aviso sumir).
+ */
+enum class CancelBy(val code: Char) {
+    DRIVER('d'),
+    RIDER('r'),
+    ASKING('?'),
+    ;
+
+    companion object {
+        fun of(code: Char): CancelBy? = entries.firstOrNull { it.code == code }
+
+        /** "1700000000000d,1700000300000r" (versão antiga: só o horário = do motorista). */
+        fun encode(marks: Map<Long, CancelBy>): String = marks.entries.joinToString(",") { "${it.key}${it.value.code}" }
+
+        fun decode(text: String?): Map<Long, CancelBy> = text.orEmpty().split(',').mapNotNull { item ->
+            val t = item.trim()
+            if (t.isEmpty()) return@mapNotNull null
+            val by = of(t.last())
+            val at = (if (by != null) t.dropLast(1) else t).toLongOrNull() ?: return@mapNotNull null
+            at to (by ?: DRIVER)
+        }.toMap()
+    }
 }
 
 /** Taxa lida na tela do perfil da Uber, em % (0–100), e quando: a base para o MApp ficar igual ao app. */
@@ -152,14 +186,17 @@ object RideRates {
      */
     fun acceptance(offers: List<RateOffer>, pending: (Long) -> Boolean, base: RateBase?): RideRate {
         val list = offers.sortedBy { it.at }.distinctBy { it.at }
-        val open = list.filter { it.accepted == null && !it.cancelled && pending(it.at) }
+        val open = list.filter { !it.took && it.accepted == null && pending(it.at) }
         val decided = list - open.toSet()
         return windowed(decided, base, open.size) { it.took }
     }
 
-    /** Taxa de cancelamento: das aceitas (mesmo canceladas depois), as canceladas. */
+    /**
+     * Taxa de cancelamento: das aceitas (mesmo canceladas depois), as canceladas pelo motorista. A
+     * cancelada pelo passageiro fica fora (a Uber diz que ela não afeta a taxa).
+     */
     fun cancellation(offers: List<RateOffer>, base: RateBase?): RideRate {
-        val took = offers.sortedBy { it.at }.distinctBy { it.at }.filter { it.took }
+        val took = offers.sortedBy { it.at }.distinctBy { it.at }.filter { it.took && !it.riderCancelled }
         return windowed(took, base, 0) { it.cancelled }
     }
 
