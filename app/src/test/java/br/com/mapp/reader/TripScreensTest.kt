@@ -30,6 +30,17 @@ class TripScreensTest {
     private val finished = TripEvent(TripStage.FINISHED)
     private val idle = TripEvent(TripStage.IDLE)
 
+    /**
+     * Tela inicial que continua (a Uber repete a cada 30 s): a 1ª leitura em [at] e a que confirma
+     * [TripMatcher.IDLE_CONFIRM_MS] depois. Devolve o resultado da que confirma.
+     */
+    private fun TripMatcher<String>.idleStays(at: Long, event: TripEvent = idle): TripMatcher.Result<String> {
+        val first = onStage(event, at)
+        assertEquals(0, first.finishedUnseen)
+        assertFalse(first.cancelledPickup)
+        return onStage(event, at + TripMatcher.IDLE_CONFIRM_MS)
+    }
+
     // ------------------------------------------------------------------ leitura das telas
 
     @Test fun reconhece_aceite_viagem_e_fim_com_nome() {
@@ -297,7 +308,7 @@ class TripScreensTest {
         w.offerSeen("o1", 0, expectedMs = 40 * min)
         w.onStage(accepted("caio"), 5_000); w.markCounted("o1")
         assertTrue(w.onStage(finished, 3 * min).lateFinish)
-        val volta = w.onStage(idle, 10 * min)
+        val volta = w.idleStays(10 * min)
         assertEquals(1, volta.finishedUnseen)
         assertFalse(volta.cancelledPickup)
         // A marca sobrevive ao copiloto reaberto.
@@ -307,7 +318,7 @@ class TripScreensTest {
         x.onStage(finished, 3 * min)
         val y = TripMatcher<String>()
         assertTrue(y.restore(x.snapshot(3 * min) { it }, 4 * min) { it })
-        assertEquals(1, y.onStage(idle, 10 * min).finishedUnseen)
+        assertEquals(1, y.idleStays(10 * min).finishedUnseen)
     }
 
     @Test fun proximo_passageiro_mostrado_antes_do_fim_nao_perde_a_corrida_da_fila() {
@@ -357,7 +368,7 @@ class TripScreensTest {
         assertTrue(m.onStage(finished, 29 * min + 59 * s + 500).lateFinish)
         assertNull(m.onStage(accepted("geison", km = 2.2), 31 * min).count)
         // Geison cancelou: a Uber volta a procurar ~2 min depois do aceite → cancelada, não finalizada.
-        val volta = m.onStage(idle, 31 * min + 50 * s)
+        val volta = m.idleStays(31 * min + 50 * s)
         assertEquals(0, volta.finishedUnseen)
         assertTrue(volta.cancelledPickup)
         assertEquals(0, m.openRides)
@@ -370,7 +381,7 @@ class TripScreensTest {
         d.offerSeen("bruno", 15 * min, expectedMs = 30 * min, pickupMin = 6)
         assertEquals(1, d.onStage(accepted("bruno"), 25 * min).finishedUnseen); d.markCounted("bruno")
         assertTrue(d.onStage(finished, 25 * min + 3 * min).lateFinish)
-        val cancelada = d.onStage(idle, 30 * min)
+        val cancelada = d.idleStays(30 * min)
         assertEquals(0, cancelada.finishedUnseen)
         assertTrue(cancelada.cancelledPickup)
     }
@@ -450,10 +461,10 @@ class TripScreensTest {
         m.offerSeen("ana", 0, expectedMs = 14 * min)
         m.onStage(accepted("ana"), 1_000); m.markCounted("ana")
         m.onStage(onTrip("ana"), 4 * min)
-        val r = m.onStage(idle, 15 * min)
+        val r = m.idleStays(15 * min)
         assertEquals(1, r.finishedUnseen)
         assertEquals(0, m.openRides)
-        assertEquals(0, m.onStage(idle, 16 * min).finishedUnseen) // nada mais aberto
+        assertEquals(0, m.onStage(idle, 19 * min).finishedUnseen) // nada mais aberto
     }
 
     @Test fun tela_inicial_sem_embarque_decide_pelo_tempo() {
@@ -465,12 +476,12 @@ class TripScreensTest {
         assertEquals(0, cedo.finishedUnseen)
         assertFalse(cedo.cancelledPickup)
         assertEquals(1, m.openRides)
-        // 4 min depois, ainda sem embarque: cancelada.
+        // Continua na tela inicial (desde os 30 s) e 4 min depois, ainda sem embarque: cancelada.
         assertTrue(m.onStage(idle, 4 * min).cancelledPickup)
         // Outra, que ficou aberta tempo da corrida inteira: finalizada.
         m.offerSeen("bia", 10 * min, expectedMs = 12 * min)
         m.onStage(accepted("bia"), 10 * min + 1_000); m.markCounted("bia")
-        assertEquals(1, m.onStage(idle, 22 * min).finishedUnseen)
+        assertEquals(1, m.idleStays(22 * min).finishedUnseen)
     }
 
     @Test fun tela_inicial_de_um_app_nao_fecha_corrida_de_outro() {
@@ -483,7 +494,7 @@ class TripScreensTest {
         assertEquals(1, m.openRides)
         // Tela da Uber não conta oferta da 99.
         assertNull(m.onStage(TripEvent(TripStage.ACCEPTED, "caio", platform = Platform.UBER), 20 * min).count)
-        val r = m.onStage(TripEvent(TripStage.IDLE, platform = Platform.NINETY_NINE), 21 * min)
+        val r = m.idleStays(21 * min, TripEvent(TripStage.IDLE, platform = Platform.NINETY_NINE))
         assertEquals(1, r.finishedUnseen)
         assertEquals(Platform.NINETY_NINE, r.platform)
     }
@@ -494,7 +505,7 @@ class TripScreensTest {
         m.manualCount("o1", 5_000)
         assertEquals(1, m.openRides)
         assertNull(m.onStage(onTrip("caio"), 4 * min).count)        // nome é da corrida do +1
-        assertEquals(1, m.onStage(idle, 12 * min).finishedUnseen)
+        assertEquals(1, m.idleStays(12 * min).finishedUnseen)
         // ✓/✕ à mão tira do acompanhamento.
         m.offerSeen("o2", 20 * min)
         m.manualCount("o2", 20 * min)
@@ -654,6 +665,47 @@ class TripScreensTest {
         m2.offerSeen("bruno", 20 * min)
         m2.onStage(idle, 29 * min)
         assertNull(m2.onStage(accepted("carla"), 40 * min).count)
+    }
+
+    @Test fun olhar_outra_tela_da_uber_no_meio_da_busca_nao_cancela() {
+        // 01/12/2026: indo buscar a Adriana, o motorista abriu o perfil para ver as taxas; uma leitura de
+        // tela inicial fechou a busca como cancelada. Agora só fecha se a tela inicial continuar 3 min.
+        val m = TripMatcher<String>()
+        m.offerSeen("adriana", 0, expectedMs = 25 * min)
+        m.onStage(accepted("adriana"), 1_000); m.markCounted("adriana")
+        val olhando = m.onStage(idle, 3 * min)
+        assertFalse(olhando.cancelledPickup)
+        assertTrue(olhando.idleWaiting)
+        assertFalse(m.onStage(idle, 4 * min).cancelledPickup)             // ainda dentro dos 3 min
+        // Voltou para a corrida: a contagem da tela inicial recomeça.
+        assertNull(m.onStage(accepted("adriana"), 5 * min).count)
+        assertFalse(m.onStage(idle, 7 * min).cancelledPickup)
+        assertFalse(m.onStage(idle, 9 * min).cancelledPickup)
+        assertEquals(1, m.openRides)
+        // Ficou mesmo na tela inicial: cancelada.
+        assertTrue(m.onStage(idle, 10 * min).cancelledPickup)
+        assertEquals(0, m.openRides)
+    }
+
+    @Test fun busca_que_nao_foi_cancelada_volta() {
+        val m = TripMatcher<String>()
+        m.offerSeen("adriana", 0, expectedMs = 25 * min)
+        m.onStage(accepted("adriana"), 1_000); m.markCounted("adriana")
+        assertTrue(m.idleStays(3 * min).cancelledPickup)
+        assertEquals(0, m.openRides)
+        // O motorista respondeu "Não foi cancelada": a corrida volta, e a tela dela não é resto de tela.
+        assertTrue(m.reopenCancelled(7 * min))
+        assertEquals(1, m.openRides)
+        val embarque = m.onStage(onTrip("adriana"), 9 * min)
+        assertTrue(embarque.started)
+        assertNull(embarque.count)
+        assertFalse(m.reopenCancelled(10 * min))                           // só uma vez
+        // Tarde demais (passou o prazo): não volta.
+        val n = TripMatcher<String>()
+        n.offerSeen("bia", 0, expectedMs = 25 * min)
+        n.onStage(accepted("bia"), 1_000); n.markCounted("bia")
+        assertTrue(n.idleStays(3 * min).cancelledPickup)
+        assertFalse(n.reopenCancelled(30 * min))
     }
 
     @Test fun oferta_mais_nova_que_nao_cabe_na_distancia_cede_para_a_anterior() {

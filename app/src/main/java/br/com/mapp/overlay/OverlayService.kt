@@ -881,6 +881,7 @@ class OverlayService : LifecycleService() {
             "busca anterior cancelada".takeIf { match.cancelledPickup },
             "avaliação da anterior (não fecha)".takeIf { match.lateFinish },
             "nome não bate com a corrida aberta e não há oferta nova: nome mal lido, nada fecha".takeIf { match.misreadName },
+            "corrida aberta: só fecha se a tela inicial continuar 3 min".takeIf { match.idleWaiting },
         ).joinToString(", ")
         // "Procurando viagens" se repete a cada 30 s parado: só entra quando fecha alguma corrida.
         stageLogged = !(event.stage == TripStage.IDLE && decided.isEmpty())
@@ -1032,7 +1033,7 @@ class OverlayService : LifecycleService() {
         if (!auto) { matcher.closedNewest(System.currentTimeMillis()); saveTripMemory(force = true) }
         // Busca que acabou sem embarque: continua aceita na taxa de aceitação e o aviso pergunta quem
         // cancelou — só o do motorista conta na de cancelamento. O ✕ à mão não conta (+1 tocado sem querer).
-        if (auto) countedOffer?.raw?.takeIf { RideRates.counts(it) }?.let { askWhoCancelled(it, pending.price) }
+        if (auto) askWhoCancelled(CancelledRide(pending, countedOffer, countedKey, platform))
         ShiftTracker.cancelPending(this, platform)
         countedOffer?.let { markAccepted(it, null) }
         countedKey?.let { matcher.forget(it) }
@@ -1046,32 +1047,74 @@ class OverlayService : LifecycleService() {
         )
     }
 
+    /** Busca fechada como cancelada sozinha: o que volta se o motorista disser que não foi. */
+    private class CancelledRide(
+        val trip: ShiftTrip,
+        val offer: EvaluatedOffer?,
+        val key: OfferKey?,
+        val platform: Platform?,
+    )
+
     /**
      * Pergunta "Quem cancelou?" ([CancelAskView]): enquanto não responde, conta como do motorista (sem
-     * aviso de limite); "Passageiro" tira da taxa de cancelamento; sem resposta em 2 min fica do motorista.
+     * aviso de limite); "Passageiro" tira da taxa de cancelamento; "Não foi cancelada" traz a corrida de
+     * volta ([restoreCancelled]); sem resposta em 2 min fica do motorista.
      */
-    private fun askWhoCancelled(raw: RawOffer, price: Double) {
-        val at = raw.capturedAt
-        RideRatesStore.markCancelled(this, at, CancelBy.ASKING)
+    private fun askWhoCancelled(ride: CancelledRide) {
+        val raw = ride.offer?.raw
+        val at = raw?.takeIf { RideRates.counts(it) }?.capturedAt
+        at?.let { RideRatesStore.markCancelled(this, it, CancelBy.ASKING) }
         val h = host
         if (h == null) {
-            RideRatesStore.markCancelled(this, at, CancelBy.DRIVER)
+            at?.let { RideRatesStore.markCancelled(this, it, CancelBy.DRIVER) }
             return
         }
-        val label = listOfNotNull(categoryFor(raw), ShiftMath.money(price)).joinToString(" ")
+        val label = listOfNotNull(raw?.let { categoryFor(it) }, ShiftMath.money(ride.trip.price)).joinToString(" ")
         val ask = cancelAsk ?: CancelAskView(h).also { cancelAsk = it }
-        ask.ask(label) { by, answered ->
-            RideRatesStore.markCancelled(this, at, by)
+        ask.ask(label) { answer ->
+            when (answer) {
+                CancelAskView.Answer.NOT_CANCELLED -> {
+                    at?.let { RideRatesStore.clearCancelled(this, it) }
+                    restoreCancelled(ride, label)
+                    return@ask
+                }
+                CancelAskView.Answer.RIDER -> at?.let { RideRatesStore.markCancelled(this, it, CancelBy.RIDER) }
+                CancelAskView.Answer.DRIVER, CancelAskView.Answer.NO_ANSWER ->
+                    at?.let { RideRatesStore.markCancelled(this, it, CancelBy.DRIVER) }
+            }
             TripLog.add(
                 this,
-                "📊 Quem cancelou $label: " + when {
-                    !answered -> "sem resposta (conta como seu)"
-                    by == CancelBy.RIDER -> "passageiro (fora da taxa de cancelamento)"
+                "📊 Quem cancelou $label: " + when (answer) {
+                    CancelAskView.Answer.NO_ANSWER -> "sem resposta (conta como seu)"
+                    CancelAskView.Answer.RIDER -> "passageiro (fora da taxa de cancelamento)"
                     else -> "você"
                 },
             )
-            if (answered && by == CancelBy.RIDER) toast("Cancelamento do passageiro: não conta na sua taxa")
+            if (answer == CancelAskView.Answer.RIDER) toast("Cancelamento do passageiro: não conta na sua taxa")
         }
+    }
+
+    /**
+     * "Não foi cancelada": a busca fechada sozinha volta a ser a corrida em andamento — na jornada, no
+     * acompanhamento do aceite, na aba Aceitas hoje, na notificação e nas Atividades.
+     */
+    private fun restoreCancelled(ride: CancelledRide, label: String) {
+        val now = System.currentTimeMillis()
+        if (ShiftTracker.current(this).value != null) ShiftTracker.addTrip(this, ride.trip)
+        matcher.reopenCancelled(now)
+        ride.key?.let { matcher.markCounted(it) }
+        saveTripMemory(force = true)
+        ride.offer?.let { offer ->
+            countedOffer = offer
+            countedKey = ride.key
+            markAccepted(offer, true)
+        }
+        acceptedSinceFinish = true
+        refreshCountButton()
+        pushShift()
+        ratesNudge.value++
+        TripLog.add(this, "↶ $label não foi cancelada (resposta no aviso): corrida de volta")
+        tripToast("Corrida de volta: $label continua em andamento")
     }
 
     /** Corrida em andamento terminou: o valor entra no ganho/lucro do dia. */

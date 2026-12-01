@@ -96,6 +96,16 @@ object RideRatesStore {
         prefs?.edit()?.putString(KEY_CANCELLED, CancelBy.encode(next))?.apply()
     }
 
+    /** A corrida não foi cancelada (resposta "Não foi cancelada" no aviso): sai das canceladas. */
+    @Synchronized
+    fun clearCancelled(ctx: Context, offerAt: Long) {
+        load(ctx)
+        if (offerAt !in _cancelled.value) return
+        val next = _cancelled.value - offerAt
+        _cancelled.value = next
+        prefs?.edit()?.putString(KEY_CANCELLED, CancelBy.encode(next))?.apply()
+    }
+
     @Synchronized
     private fun load(ctx: Context) {
         if (prefs != null) return
