@@ -12,25 +12,29 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.view.WindowManager
-import br.com.mapp.core.accept.CancelBy
 
 /**
  * Aviso pequeno **"Quem cancelou?"** quando o copiloto vê uma corrida aceita acabar sem embarque
  * (pedido do dono, 01/12/2026): a Uber só conta na taxa de cancelamento o que o motorista cancelou, e o
- * MApp não tem como saber pela tela. Dois botões — **Fui eu** e **Passageiro** — e some sozinho depois
+ * MApp não tem como saber pela tela. Botões **Fui eu**, **Passageiro** e **Não foi cancelada** (a
+ * corrida continua: o motorista só saiu da tela dela — ela volta para a jornada); some sozinho depois
  * de [ASK_MS] (sem resposta = conta como do motorista, o mesmo que a Uber faria se foi ele). Janela no
  * alto da tela, recebe toque só nela (o resto passa para o app de corrida). Uma pergunta por vez: a
  * nova fecha a anterior como sem resposta. Só pergunta e grava — nunca toca na Uber.
  */
 class CancelAskView(private val host: OverlayHost) {
 
+    /** Resposta do aviso. */
+    enum class Answer { DRIVER, RIDER, NOT_CANCELLED, NO_ANSWER }
+
+
     private val context = host.context
     private val windowManager: WindowManager = host.windowManager
     private val density = context.resources.displayMetrics.density
     private val handler = Handler(Looper.getMainLooper())
     private var attached = false
-    /** Pergunta na tela: [answer] recebe a resposta (ou [CancelBy.DRIVER] quando some sem resposta). */
-    private var answer: ((CancelBy, Boolean) -> Unit)? = null
+    /** Pergunta na tela: [answer] recebe a resposta ([Answer.NO_ANSWER] quando some sozinha). */
+    private var answer: ((Answer) -> Unit)? = null
 
     private val titleView = TextView(context).apply {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
@@ -43,7 +47,7 @@ class CancelAskView(private val host: OverlayHost) {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
         setTextColor(SECONDARY)
         gravity = Gravity.CENTER
-        text = "Só o que você cancelou conta na taxa de cancelamento da Uber."
+        text = "Só o que você cancelou conta na taxa de cancelamento da Uber. Corrida continua? Toque em Não foi cancelada."
     }
 
     private val box = LinearLayout(context).apply {
@@ -59,9 +63,13 @@ class CancelAskView(private val host: OverlayHost) {
         addView(hint, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(2) })
         addView(LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            addView(button("Fui eu", DRIVER_BG, WHITE) { close(CancelBy.DRIVER, answered = true) }, LinearLayout.LayoutParams(0, dp(48), 1f))
-            addView(button("Passageiro", RIDER_BG, DARK) { close(CancelBy.RIDER, answered = true) }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginStart = dp(8) })
+            addView(button("Fui eu", DRIVER_BG, WHITE) { close(Answer.DRIVER) }, LinearLayout.LayoutParams(0, dp(48), 1f))
+            addView(button("Passageiro", RIDER_BG, DARK) { close(Answer.RIDER) }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginStart = dp(8) })
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
+        addView(
+            button("Não foi cancelada", KEEP_BG, WHITE) { close(Answer.NOT_CANCELLED) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44)).apply { topMargin = dp(8) },
+        )
     }
 
     private val params = WindowManager.LayoutParams(
@@ -76,14 +84,11 @@ class CancelAskView(private val host: OverlayHost) {
         title = "MApp – quem cancelou"
     }
 
-    private val timeout = Runnable { close(CancelBy.DRIVER, answered = false) }
+    private val timeout = Runnable { close(Answer.NO_ANSWER) }
 
-    /**
-     * Pergunta quem cancelou a corrida [label] ("UberX R$ 12,50"). [onAnswer] recebe a resposta e se foi
-     * respondida (false = sumiu sem resposta, vale como do motorista).
-     */
-    fun ask(label: String, onAnswer: (by: CancelBy, answered: Boolean) -> Unit) {
-        close(CancelBy.DRIVER, answered = false) // pergunta anterior sem resposta
+    /** Pergunta quem cancelou a corrida [label] ("UberX R$ 12,50"); [onAnswer] recebe a resposta. */
+    fun ask(label: String, onAnswer: (Answer) -> Unit) {
+        close(Answer.NO_ANSWER) // pergunta anterior sem resposta
         answer = onAnswer
         titleView.text = "Corrida cancelada · $label\nQuem cancelou?"
         box.minimumWidth = (context.resources.displayMetrics.widthPixels * 0.8).toInt().coerceAtMost(dp(MAX_WIDTH_DP))
@@ -103,12 +108,12 @@ class CancelAskView(private val host: OverlayHost) {
         detach()
     }
 
-    private fun close(by: CancelBy, answered: Boolean) {
+    private fun close(a: Answer) {
         handler.removeCallbacks(timeout)
         val cb = answer ?: return
         answer = null
         detach()
-        cb(by, answered)
+        cb(a)
     }
 
     private fun detach() {
@@ -143,5 +148,6 @@ class CancelAskView(private val host: OverlayHost) {
         val BORDER = 0x33FFFFFF
         val DRIVER_BG = 0xFF3C4043.toInt()
         val RIDER_BG = 0xFF5EE6D8.toInt()
+        val KEEP_BG = 0xFF2E5E4E.toInt()
     }
 }
