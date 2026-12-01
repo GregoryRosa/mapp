@@ -6,7 +6,6 @@ import br.com.mapp.core.accept.CancelBy
 import br.com.mapp.core.accept.RateBases
 import br.com.mapp.core.accept.UberRates
 import br.com.mapp.core.bus.OfferBus
-import br.com.mapp.core.shift.ShiftMath
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -62,22 +61,20 @@ object RideRatesStore {
     fun onRead(ctx: Context, read: UberRates, now: Long) {
         load(ctx)
         val old = _bases.value
-        val changed = (read.acceptance != null && read.acceptance != old.acceptance?.percent) ||
-            (read.cancellation != null && read.cancellation != old.cancellation?.percent)
+        val next = old.with(read, now)
+        if (next == old) return
+        val changed = !(next.acceptance?.sameReading(old.acceptance) ?: (old.acceptance == null)) ||
+            !(next.cancellation?.sameReading(old.cancellation) ?: (old.cancellation == null))
+        // Mesma leitura de novo: o horário da base só anda a cada minuto.
         val oldest = listOfNotNull(
-            old.acceptance?.at?.takeIf { read.acceptance != null },
-            old.cancellation?.at?.takeIf { read.cancellation != null },
+            old.acceptance?.at?.takeIf { next.acceptance != old.acceptance },
+            old.cancellation?.at?.takeIf { next.cancellation != old.cancellation },
         ).minOrNull()
         if (!changed && oldest != null && now - oldest < REFRESH_MS) return
-        val next = old.with(read, now)
         _bases.value = next
         prefs?.edit()?.putString(KEY_BASES, next.encode())?.apply()
         if (changed) {
-            val parts = listOfNotNull(
-                read.acceptance?.let { "aceitação ${ShiftMath.num(it, 0)}%" },
-                read.cancellation?.let { "cancelamento ${ShiftMath.num(it, 0)}%" },
-            )
-            TripLog.add(ctx, "📊 Perfil da Uber lido: ${parts.joinToString(" · ")} (as taxas do MApp partem daqui)")
+            TripLog.add(ctx, "📊 Uber lida: ${next.describe()} (as taxas do MApp partem daqui)")
             // Textos da tela em volta dos rótulos: para conferir a leitura sem print (Registro).
             if (read.seen.isNotEmpty()) TripLog.add(ctx, "   tela: " + read.seen.joinToString(" | ").take(SEEN_CHARS))
         }

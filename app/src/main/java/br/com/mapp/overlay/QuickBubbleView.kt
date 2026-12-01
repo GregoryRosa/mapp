@@ -44,7 +44,6 @@ import br.com.mapp.core.goal.DayGoal
 import br.com.mapp.core.model.ZoneType
 import br.com.mapp.core.shift.ManualRide
 import br.com.mapp.core.shift.Shift
-import br.com.mapp.core.shift.ShiftMath
 import br.com.mapp.core.sound.GoalSound
 import br.com.mapp.core.sound.RideSound
 import br.com.mapp.core.status.ReaderCheck
@@ -412,8 +411,11 @@ class QuickBubbleView(
         addView(text(11f, color = SECONDARY).apply {
             text = "Aceitação = das últimas 100 ofertas da Uber, quantas você aceitou (recusar ou deixar expirar conta " +
                 "contra; Radar de viagens não conta). Cancelamento = das últimas 100 aceitas, quantas foram canceladas " +
-                "depois do aceite. Para ficar igual ao app da Uber, abra na Uber Menu → sua foto (onde aparecem as " +
-                "taxas): o MApp lê os números e conta a partir deles. Quando uma busca é cancelada, o MApp pergunta " +
+                "depois do aceite (cancelamento do passageiro fica entre as aceitas sem contar). Para ficar igual ao " +
+                "app da Uber, abra na Uber a página de detalhes de cada taxa (Menu → sua foto → toque na taxa): o MApp " +
+                "lê as contagens (aceitas, recusadas, canceladas e as últimas 10) e conta a partir delas — quando as " +
+                "últimas que ele viu batem com as da Uber, ele sabe até qual sai da conta a cada corrida nova. " +
+                "Quando uma busca é cancelada, o MApp pergunta " +
                 "quem cancelou: só o seu conta (sem resposta em 2 min, conta como seu). Uber Pro: aceitação mínima de " +
                 "20% a 60% conforme a cidade; cancelamento máximo de 10% (15% no Ouro)."
         }, fullWidth(8))
@@ -1446,7 +1448,7 @@ class QuickBubbleView(
         val pending = r.pending.takeIf { it > 0 && pendingLabel != null }?.let { " · $it $pendingLabel" } ?: ""
         val base = r.base
         return when {
-            base != null -> "Base: ${ShiftMath.num(base.percent, 0)}% lido na Uber em ${timeOf(base.at)}" +
+            base != null -> "Base: ${base.describe()} lido na Uber em ${timeOf(base.at)}" +
                 (if (r.count > 0) " + ${r.count} $what depois (${r.hits} ${if (what == "aceitas") "canceladas" else "aceitas"})" else "") + pending
             r.percent == null -> "Nenhuma oferta da Uber contada ainda" + pending
             else -> "${r.hits} de ${r.count} $what vistas pelo MApp" +
