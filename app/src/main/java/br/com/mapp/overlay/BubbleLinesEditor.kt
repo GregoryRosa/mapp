@@ -96,7 +96,7 @@ internal class BubbleLinesEditor(
         if (drag != null) return
         if (l == lines && availableBox.childCount > 0) return
         lines = l
-        if (selected != null && selected in l) selected = null
+        if (selected?.let { it in l } == true) selected = null
         render()
     }
 
