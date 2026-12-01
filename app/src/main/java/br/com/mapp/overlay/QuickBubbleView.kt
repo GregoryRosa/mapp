@@ -413,8 +413,8 @@ class QuickBubbleView(
             text = "Aceitação = das últimas 100 ofertas da Uber, quantas você aceitou (recusar ou deixar expirar conta " +
                 "contra; Radar de viagens não conta). Cancelamento = das últimas 100 aceitas, quantas foram canceladas " +
                 "depois do aceite. Para ficar igual ao app da Uber, abra na Uber Menu → sua foto (onde aparecem as " +
-                "taxas): o MApp lê os números e conta a partir deles. O MApp não sabe quem cancelou — " +
-                "cancelamento do passageiro a Uber não conta; abrir o perfil acerta. Uber Pro: aceitação mínima de " +
+                "taxas): o MApp lê os números e conta a partir deles. Quando uma busca é cancelada, o MApp pergunta " +
+                "quem cancelou: só o seu conta (sem resposta em 2 min, conta como seu). Uber Pro: aceitação mínima de " +
                 "20% a 60% conforme a cidade; cancelamento máximo de 10% (15% no Ouro)."
         }, fullWidth(8))
     }

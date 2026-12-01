@@ -27,6 +27,7 @@ import br.com.mapp.core.card.CardValues
 import br.com.mapp.core.route.RideRoute
 import br.com.mapp.core.sound.OfferSound
 import br.com.mapp.core.sound.OfferSounds
+import br.com.mapp.core.accept.CancelBy
 import br.com.mapp.core.accept.RateBases
 import br.com.mapp.core.accept.RateOffer
 import br.com.mapp.core.accept.RateTone
@@ -120,6 +121,8 @@ class OverlayService : LifecycleService() {
     private var card: OfferCardView? = null
     private var bubble: QuickBubbleView? = null
     private var notice: NoticeView? = null
+    /** Pergunta "Quem cancelou?" depois de uma busca cancelada (taxa de cancelamento da Uber). */
+    private var cancelAsk: CancelAskView? = null
     private var profiles: List<FilterProfile> = emptyList()
     private var activeProfile: FilterProfile = FilterProfile()
 
@@ -184,7 +187,8 @@ class OverlayService : LifecycleService() {
     private val ratesNudge = MutableStateFlow(0)
     /** Última recusa e último cancelamento já vistos (null = ainda não carregou: não avisa o que é velho). */
     private var lastRefusalAt: Long? = null
-    private var lastCancelAt: Long? = null
+    /** Cancelamentos do motorista já vistos (null = ainda não carregou: não avisa os antigos). */
+    private var lastDriverCancels: Set<Long>? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -716,11 +720,15 @@ class OverlayService : LifecycleService() {
         }
     }
 
-    private fun updateRates(records: List<OfferRecord>, bases: RateBases, cancelled: Set<Long>) {
+    private fun updateRates(records: List<OfferRecord>, bases: RateBases, cancelled: Map<Long, CancelBy>) {
         val now = System.currentTimeMillis()
         val offers = records.asSequence()
             .filter { RideRates.counts(it.evaluated.raw) }
-            .map { RateOffer(it.evaluated.raw.capturedAt, it.accepted, it.evaluated.raw.capturedAt in cancelled) }
+            .map { r ->
+                val at = r.evaluated.raw.capturedAt
+                val by = cancelled[at]
+                RateOffer(at, r.accepted, cancelled = by == CancelBy.DRIVER || by == CancelBy.ASKING, riderCancelled = by == CancelBy.RIDER)
+            }
             .toList()
         val pending: (Long) -> Boolean = { at -> matcher.canStillCount(OfferKey(Platform.UBER, at), now) }
         val acceptance = RideRates.acceptance(offers, pending, bases.acceptance)
@@ -730,17 +738,18 @@ class OverlayService : LifecycleService() {
         bubble?.updateRates(acceptance, cancellation)
         // Recusa nova (oferta que já não pode virar corrida) ou cancelamento novo: avisa perto do limite do Uber Pro.
         val refusalAt = offers.filter { !it.took && (it.accepted == false || !pending(it.at)) }.maxOfOrNull { it.at } ?: 0L
-        val cancelAt = offers.filter { it.cancelled }.maxOfOrNull { it.at } ?: 0L
+        // Cancelamento conta para o aviso quando é do motorista: respondido "Fui eu" ou sem resposta.
+        val driverCancels = cancelled.filterValues { it == CancelBy.DRIVER }.keys
         val newRefusal = lastRefusalAt?.let { refusalAt > it } == true
-        val newCancel = lastCancelAt?.let { cancelAt > it } == true
+        val newCancel = lastDriverCancels?.let { (driverCancels - it).isNotEmpty() } == true
         lastRefusalAt = refusalAt
-        lastCancelAt = cancelAt
+        lastDriverCancels = driverCancels
         if (newRefusal) {
             TripLog.add(this, "📊 Oferta não aceita (recusada ou expirada) · aceitação ${acceptance.rounded ?: "—"}%")
             warnAcceptance(acceptance)
         }
         if (newCancel) {
-            TripLog.add(this, "📊 Corrida aceita cancelada · cancelamento ${cancellation.rounded ?: "—"}%")
+            TripLog.add(this, "📊 Cancelamento seu · cancelamento ${cancellation.rounded ?: "—"}%")
             warnCancellation(cancellation)
         }
     }
@@ -1021,9 +1030,9 @@ class OverlayService : LifecycleService() {
     private fun cancelPending(auto: Boolean, platform: Platform? = null) {
         val pending = ShiftTracker.current(this).value?.pendingTrip(platform) ?: return
         if (!auto) { matcher.closedNewest(System.currentTimeMillis()); saveTripMemory(force = true) }
-        // Busca que acabou sem embarque: conta na taxa de cancelamento da Uber (e continua aceita na de
-        // aceitação). O ✕ à mão não conta — é o caso do +1 tocado sem querer.
-        if (auto) countedOffer?.raw?.takeIf { RideRates.counts(it) }?.let { RideRatesStore.markCancelled(this, it.capturedAt) }
+        // Busca que acabou sem embarque: continua aceita na taxa de aceitação e o aviso pergunta quem
+        // cancelou — só o do motorista conta na de cancelamento. O ✕ à mão não conta (+1 tocado sem querer).
+        if (auto) countedOffer?.raw?.takeIf { RideRates.counts(it) }?.let { askWhoCancelled(it, pending.price) }
         ShiftTracker.cancelPending(this, platform)
         countedOffer?.let { markAccepted(it, null) }
         countedKey?.let { matcher.forget(it) }
@@ -1035,6 +1044,34 @@ class OverlayService : LifecycleService() {
             if (auto) "Busca anterior cancelada: ${ShiftMath.money(pending.price)} fora da jornada"
             else "Corrida cancelada: ${ShiftMath.money(pending.price)} fora do lucro",
         )
+    }
+
+    /**
+     * Pergunta "Quem cancelou?" ([CancelAskView]): enquanto não responde, conta como do motorista (sem
+     * aviso de limite); "Passageiro" tira da taxa de cancelamento; sem resposta em 2 min fica do motorista.
+     */
+    private fun askWhoCancelled(raw: RawOffer, price: Double) {
+        val at = raw.capturedAt
+        RideRatesStore.markCancelled(this, at, CancelBy.ASKING)
+        val h = host
+        if (h == null) {
+            RideRatesStore.markCancelled(this, at, CancelBy.DRIVER)
+            return
+        }
+        val label = listOfNotNull(categoryFor(raw), ShiftMath.money(price)).joinToString(" ")
+        val ask = cancelAsk ?: CancelAskView(h).also { cancelAsk = it }
+        ask.ask(label) { by, answered ->
+            RideRatesStore.markCancelled(this, at, by)
+            TripLog.add(
+                this,
+                "📊 Quem cancelou $label: " + when {
+                    !answered -> "sem resposta (conta como seu)"
+                    by == CancelBy.RIDER -> "passageiro (fora da taxa de cancelamento)"
+                    else -> "você"
+                },
+            )
+            if (answered && by == CancelBy.RIDER) toast("Cancelamento do passageiro: não conta na sua taxa")
+        }
     }
 
     /** Corrida em andamento terminou: o valor entra no ganho/lucro do dia. */
@@ -1172,6 +1209,8 @@ class OverlayService : LifecycleService() {
         card = null
         notice?.destroy()
         notice = null
+        cancelAsk?.destroy()
+        cancelAsk = null
         host = null
         voice?.shutdown()
         voice = null
@@ -1293,6 +1332,8 @@ class OverlayService : LifecycleService() {
         card = null
         notice?.destroy()
         notice = null
+        cancelAsk?.destroy()
+        cancelAsk = null
         host = next
         if (next == null) {
             Log.w(TAG, "Sem leitor nem permissão de sobreposição; ícone e cartão não exibidos")
