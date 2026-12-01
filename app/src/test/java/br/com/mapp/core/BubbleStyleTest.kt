@@ -1,5 +1,7 @@
 package br.com.mapp.core
 
+import br.com.mapp.core.bubble.BubbleInfo
+import br.com.mapp.core.bubble.BubbleLines
 import br.com.mapp.core.bubble.BubbleSize
 import br.com.mapp.core.bubble.BubbleStyle
 import br.com.mapp.core.bubble.ColorBar
@@ -162,15 +164,22 @@ class BubbleStyleTest {
         assertEquals(null, RideSound.POP.great)
     }
 
-    @Test fun numero_embaixo_do_m_bruto_ou_liquido() {
-        // Padrão = bruto, como antes; estilo gravado antes da opção também fica no bruto.
-        assertEquals(false, BubbleStyle().showNet)
-        assertEquals(false, BubbleStyle.decode("v1;bg=FF16404A").showNet)
-        val net = BubbleStyle(showNet = true)
-        assertEquals(net, BubbleStyle.decode(net.encode()))
-        assertTrue(net.encode().contains("value=net"))
-        assertEquals(false, BubbleStyle.decode(BubbleStyle().encode()).showNet)
-        assertEquals(false, BubbleStyle.decode("v1;value=xyz").showNet)
+    @Test fun linhas_em_volta_do_m_e_versao_antiga_bruto_ou_liquido() {
+        // Padrão = como antes: custo e km em cima, bruto e meta embaixo.
+        assertEquals(BubbleLines.DEFAULT, BubbleStyle().lines)
+        assertEquals(BubbleLines.DEFAULT, BubbleStyle.decode("v1;bg=FF16404A").lines)
+        // Versão antiga com "Líquido" escolhido: o líquido fica no lugar do bruto.
+        assertEquals(listOf(BubbleInfo.NET, BubbleInfo.GOAL), BubbleStyle.decode("v1;value=net").lines.bottom)
+        assertEquals(BubbleLines.DEFAULT, BubbleStyle.decode("v1;value=xyz").lines)
+        // Linhas escolhidas: ida e volta; o "value" antigo não manda mais.
+        val custom = BubbleStyle(
+            lines = BubbleLines(listOf(BubbleInfo.ACCEPTANCE), listOf(BubbleInfo.NET, BubbleInfo.CANCELLATION, BubbleInfo.GOAL)),
+        )
+        assertEquals(custom, BubbleStyle.decode(custom.encode()))
+        assertEquals(custom.lines, BubbleStyle.decode(custom.encode() + ";value=gross").lines)
+        // Tudo tirado continua vazio (não volta para o padrão).
+        val empty = BubbleStyle(lines = BubbleLines(emptyList(), emptyList()))
+        assertEquals(empty, BubbleStyle.decode(empty.encode()))
     }
 
     @Test fun textos_em_volta_do_m_mostrar_ou_esconder() {

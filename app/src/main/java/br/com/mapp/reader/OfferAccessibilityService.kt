@@ -14,6 +14,7 @@ import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import br.com.mapp.core.accept.RateScreen
 import br.com.mapp.core.bus.OfferBus
 import br.com.mapp.core.copilot.OnlineScreen
 import br.com.mapp.core.earnings.DayEarningsScreen
@@ -235,6 +236,8 @@ class OfferAccessibilityService : AccessibilityService() {
         OnlineScreen.detect(platform, texts)?.let { OfferBus.publishRideOnline(platform, it) }
         // Ganho de hoje da Uber ("R$ 147,25" + "HOJE"): o copiloto lança a diferença como ganho extra.
         DayEarningsScreen.read(platform, texts)?.let { OfferBus.publishDayEarnings(platform, it) }
+        // Perfil da Uber ("Taxa de aceitação"/"Taxa de cancelamento"): base das taxas do MApp (overlay/RideRatesStore).
+        RateScreen.read(platform, texts)?.let { OfferBus.publishUberRates(it) }
         // "Puxar da Uber" (Ofertas → Inserir viagem): tela "Detalhes da viagem" vira o formulário no MApp.
         if (TripCapture.isArmed(System.currentTimeMillis())) {
             TripDetailsScreen.read(platform, texts)?.let(::onTripDetails)

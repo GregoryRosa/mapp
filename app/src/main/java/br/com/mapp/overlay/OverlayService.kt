@@ -27,6 +27,11 @@ import br.com.mapp.core.card.CardValues
 import br.com.mapp.core.route.RideRoute
 import br.com.mapp.core.sound.OfferSound
 import br.com.mapp.core.sound.OfferSounds
+import br.com.mapp.core.accept.RateBases
+import br.com.mapp.core.accept.RateOffer
+import br.com.mapp.core.accept.RateTone
+import br.com.mapp.core.accept.RideRate
+import br.com.mapp.core.accept.RideRates
 import br.com.mapp.core.goal.AdvanceBook
 import br.com.mapp.core.goal.AdvanceDay
 import br.com.mapp.core.goal.DayGoal
@@ -172,6 +177,15 @@ class OverlayService : LifecycleService() {
     /** Corridas aceitas em andamento: atual e próxima no menu Atividades do "M". */
     private val activeRides = ActiveRides<OfferKey, Accepted>()
 
+    // ---- Taxas da Uber (aceitação e cancelamento) ----
+    private var acceptanceRate: RideRate? = null
+    private var cancellationRate: RideRate? = null
+    /** Refaz as taxas na hora (tela de corrida lida: oferta aceita/decidida), sem esperar o relógio. */
+    private val ratesNudge = MutableStateFlow(0)
+    /** Última recusa e último cancelamento já vistos (null = ainda não carregou: não avisa o que é velho). */
+    private var lastRefusalAt: Long? = null
+    private var lastCancelAt: Long? = null
+
     override fun onCreate() {
         super.onCreate()
         val loc = LocationProvider.get(this)
@@ -221,6 +235,7 @@ class OverlayService : LifecycleService() {
         }
         startShiftMonitor(loc)
         startDayMonitor()
+        startRatesMonitor()
         // Telas lidas enquanto as ofertas do histórico carregam esperam na fila.
         lifecycleScope.launch { OfferBus.tripStages.collect { preload.await(); onTripStage(it) } }
         // "Hoje" da tela inicial da Uber maior que as corridas contadas: a diferença vira ganho extra.
@@ -666,8 +681,94 @@ class OverlayService : LifecycleService() {
                 net = GoalAdvance.net(t.net, dayAdvance),
                 goal = dailyGoal,
                 hasData = t.shifts > 0 || t.gross > 0 || t.km > 0,
+                rides = t.rides,
+                perKm = t.perKm,
+                perHour = t.perHour,
             ),
         )
+    }
+
+    // ------------------------------------------------------------------ taxas da Uber (ícone "M")
+
+    /**
+     * Taxas de aceitação e de cancelamento da Uber (`core/accept/RideRates`): das ofertas da Uber no
+     * histórico, aceita = virou corrida; não aceita = o acompanhamento do aceite ([TripMatcher.canStillCount])
+     * já desistiu dela; cancelada = [RideRatesStore.cancelled]. A base é a última leitura do perfil da Uber.
+     * Refeita quando o histórico, a base ou as canceladas mudam, a cada [RATES_TICK_MS] (a oferta recusada
+     * vira "decidida" sem nada mudar no histórico) e logo depois de cada tela de corrida.
+     */
+    private fun startRatesMonitor() {
+        val ctx = this
+        lifecycleScope.launch {
+            combine(
+                MappApp.repos.offers.recent(RATES_HISTORY),
+                RideRatesStore.bases(ctx),
+                RideRatesStore.cancelled(ctx),
+                ratesNudge,
+            ) { offers, bases, cancelled, _ -> Triple(offers, bases, cancelled) }
+                .collect { (offers, bases, cancelled) -> updateRates(offers, bases, cancelled) }
+        }
+        lifecycleScope.launch {
+            while (true) {
+                delay(RATES_TICK_MS)
+                ratesNudge.value++
+            }
+        }
+    }
+
+    private fun updateRates(records: List<OfferRecord>, bases: RateBases, cancelled: Set<Long>) {
+        val now = System.currentTimeMillis()
+        val offers = records.asSequence()
+            .filter { RideRates.counts(it.evaluated.raw) }
+            .map { RateOffer(it.evaluated.raw.capturedAt, it.accepted, it.evaluated.raw.capturedAt in cancelled) }
+            .toList()
+        val pending: (Long) -> Boolean = { at -> matcher.canStillCount(OfferKey(Platform.UBER, at), now) }
+        val acceptance = RideRates.acceptance(offers, pending, bases.acceptance)
+        val cancellation = RideRates.cancellation(offers, bases.cancellation)
+        acceptanceRate = acceptance
+        cancellationRate = cancellation
+        bubble?.updateRates(acceptance, cancellation)
+        // Recusa nova (oferta que já não pode virar corrida) ou cancelamento novo: avisa perto do limite do Uber Pro.
+        val refusalAt = offers.filter { !it.took && (it.accepted == false || !pending(it.at)) }.maxOfOrNull { it.at } ?: 0L
+        val cancelAt = offers.filter { it.cancelled }.maxOfOrNull { it.at } ?: 0L
+        val newRefusal = lastRefusalAt?.let { refusalAt > it } == true
+        val newCancel = lastCancelAt?.let { cancelAt > it } == true
+        lastRefusalAt = refusalAt
+        lastCancelAt = cancelAt
+        if (newRefusal) {
+            TripLog.add(this, "📊 Oferta não aceita (recusada ou expirada) · aceitação ${acceptance.rounded ?: "—"}%")
+            warnAcceptance(acceptance)
+        }
+        if (newCancel) {
+            TripLog.add(this, "📊 Corrida aceita cancelada · cancelamento ${cancellation.rounded ?: "—"}%")
+            warnCancellation(cancellation)
+        }
+    }
+
+    private fun warnAcceptance(rate: RideRate) {
+        if (!RideRates.settled(rate)) return
+        val min = OverlayPrefs.acceptMin(this)
+        val left = RideRates.refusalsLeft(rate, min) ?: return
+        when (RideRates.acceptanceTone(rate, min)) {
+            RateTone.BAD -> tripToast("⚠️ Aceitação da Uber em ${rate.rounded}%: abaixo de $min% (Uber Pro)")
+            RateTone.NEAR -> tripToast(
+                "Aceitação da Uber em ${rate.rounded}%: mais $left ${if (left == 1) "recusa" else "recusas"} e fica abaixo de $min%",
+            )
+            else -> Unit
+        }
+    }
+
+    private fun warnCancellation(rate: RideRate) {
+        if (!RideRates.settled(rate)) return
+        val max = OverlayPrefs.cancelMax(this)
+        val left = RideRates.cancelsLeft(rate, max) ?: return
+        when (RideRates.cancellationTone(rate, max)) {
+            RateTone.BAD -> tripToast("⚠️ Cancelamento da Uber em ${rate.rounded}%: acima de $max% (Uber Pro)")
+            RateTone.NEAR -> tripToast(
+                "Cancelamento da Uber em ${rate.rounded}%: mais $left ${if (left == 1) "cancelamento" else "cancelamentos"} e passa de $max%",
+            )
+            else -> Unit
+        }
     }
 
     /**
@@ -733,6 +834,7 @@ class OverlayService : LifecycleService() {
             handleTripStage(event)
         } finally {
             saveTripMemory(force = true)
+            ratesNudge.value++ // oferta aceita ou deixada para trás: taxas na hora
             pushShift()
             if (stageLogged) TripLog.add(this, "  → ${matcher.describe()} · ${shiftLine()}")
         }
@@ -919,6 +1021,9 @@ class OverlayService : LifecycleService() {
     private fun cancelPending(auto: Boolean, platform: Platform? = null) {
         val pending = ShiftTracker.current(this).value?.pendingTrip(platform) ?: return
         if (!auto) { matcher.closedNewest(System.currentTimeMillis()); saveTripMemory(force = true) }
+        // Busca que acabou sem embarque: conta na taxa de cancelamento da Uber (e continua aceita na de
+        // aceitação). O ✕ à mão não conta — é o caso do +1 tocado sem querer.
+        if (auto) countedOffer?.raw?.takeIf { RideRates.counts(it) }?.let { RideRatesStore.markCancelled(this, it.capturedAt) }
         ShiftTracker.cancelPending(this, platform)
         countedOffer?.let { markAccepted(it, null) }
         countedKey?.let { matcher.forget(it) }
@@ -1199,6 +1304,7 @@ class OverlayService : LifecycleService() {
         }
         pushShift()
         pushDay()
+        bubble?.updateRates(acceptanceRate, cancellationRate)
         // Oferta na tela durante a troca: o cartão volta na janela nova.
         val offer = OfferBus.evaluated.value ?: return
         if (offer.raw.key() == dismissedKey) return
@@ -1295,6 +1401,9 @@ class OverlayService : LifecycleService() {
         /** Ligado pelo copiloto automático ([CopilotAutoStart]): nome do app de corrida que ficou online. */
         private const val EXTRA_AUTO = "br.com.mapp.overlay.AUTO"
         private const val SHIFT_TICK_MS = 30_000L
+        /** Taxas da Uber: refeitas a cada tanto (a recusa vira "decidida" com o tempo) e ofertas lidas do histórico. */
+        private const val RATES_TICK_MS = 15_000L
+        private const val RATES_HISTORY = 400
         /** Conferência da pausa por offline (o motorista pode fechar a Uber depois de ficar offline). */
         private const val OFFLINE_TICK_MS = 15_000L
         /** Folga depois da meia-noite para o dia novo começar. */

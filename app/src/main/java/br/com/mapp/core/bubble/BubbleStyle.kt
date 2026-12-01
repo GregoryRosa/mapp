@@ -22,10 +22,10 @@ import kotlin.math.roundToInt
  * - [pinSize]: tamanho do pin de chegada (só aparece em corrida), em % do padrão;
  * - [arrowSize]/[arrowColor]: tamanho (% do padrão) e cor da seta (o carro, só em corrida);
  *   [arrowColor] null = acompanha o gradiente do "M" (padrão);
- * - [showNet]: número embaixo do "M" — false = valor **bruto** do dia (padrão), true = **lucro líquido**
- *   (bruto − desgaste dos km − custos fixos das corridas finalizadas − gastos lançados).
- * - [showTexts]: números em volta do botão (km e custo em cima, valor e meta embaixo); false = só o
- *   botão, sem os textos (o anel da meta continua).
+ * - [lines]: o que vai nas linhas em volta do "M" (até 3 em cima e 3 embaixo: km, custo, bruto,
+ *   líquido, meta, aceitação, cancelamento...), arrastando como no Card ([BubbleLines]). Versão antiga
+ *   com a escolha Bruto/Líquido ("value=net") vira o líquido no lugar do bruto.
+ * - [showTexts]: textos em volta do botão; false = só o botão, sem os textos (o anel da meta continua).
  * O padrão é o visual original do MApp (com o botão um pouco maior: 60 dp).
  */
 data class BubbleStyle(
@@ -45,7 +45,7 @@ data class BubbleStyle(
     val pinSize: Int = BubbleSize.DEFAULT,
     val arrowSize: Int = BubbleSize.DEFAULT,
     val arrowColor: Int? = null,
-    val showNet: Boolean = false,
+    val lines: BubbleLines = BubbleLines.DEFAULT,
     val showTexts: Boolean = true,
 ) {
     /**
@@ -73,7 +73,7 @@ data class BubbleStyle(
         "text=$textSize",
         "pin=$pinSize",
         "arrow=$arrowSize",
-        "value=" + if (showNet) "net" else "gross",
+        "lines=" + lines.encode(),
         "texts=" + if (showTexts) "on" else "off",
     ).plus(listOfNotNull(arrowColor?.let { "ac=" + hex(it) })).joinToString(";")
 
@@ -115,7 +115,7 @@ data class BubbleStyle(
                 pinSize = map["pin"]?.toIntOrNull()?.takeIf { it in BubbleSize.PIN_STEPS } ?: d.pinSize,
                 arrowSize = map["arrow"]?.toIntOrNull()?.takeIf { it in BubbleSize.ARROW_STEPS } ?: d.arrowSize,
                 arrowColor = map["ac"]?.let(::parseHex),
-                showNet = map["value"] == "net",
+                lines = BubbleLines.decode(map["lines"]) ?: BubbleLines.legacy(map["value"] == "net"),
                 showTexts = map["texts"] != "off",
             )
         }

@@ -1,5 +1,6 @@
 package br.com.mapp.core.bus
 
+import br.com.mapp.core.accept.UberRates
 import br.com.mapp.core.copilot.OnlineState
 import br.com.mapp.core.copilot.RideOnline
 import br.com.mapp.core.earnings.DayEarnings
@@ -82,6 +83,22 @@ object OfferBus {
     /** Chamado pelo leitor (qualquer thread) quando lê o ganho de hoje na tela inicial. */
     fun publishDayEarnings(platform: Platform, amount: Double) {
         _dayEarnings.tryEmit(DayEarnings(platform, amount))
+    }
+
+    private val _uberRates = MutableSharedFlow<UberRates>(
+        extraBufferCapacity = 2,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    /**
+     * Taxas de aceitação e cancelamento lidas na tela do perfil da Uber, a cada leitura do texto — com o
+     * copiloto ligado ou não: viram a base da conta do MApp (`overlay/RideRatesStore`, regras em
+     * `core/accept/RideRates`).
+     */
+    val uberRates: SharedFlow<UberRates> = _uberRates.asSharedFlow()
+
+    /** Chamado pelo leitor (qualquer thread) quando lê as taxas no perfil da Uber. */
+    fun publishUberRates(rates: UberRates) {
+        _uberRates.tryEmit(rates)
     }
 
     /** Chamado pelo leitor quando a tela de oferta some. */

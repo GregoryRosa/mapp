@@ -165,6 +165,23 @@ class TripMatcher<K : Any>(
     val rememberedOffers: Int get() = offers.count { it.key !in counted }
 
     /**
+     * A oferta [key] ainda pode ser contada como aceita por uma tela que venha depois? Mesmas regras da
+     * escolha da oferta: vista há até [freshMs]; na fila (vista durante uma viagem) até a viagem atual
+     * acabar; ou aceite ainda não lido (sem tela inicial depois dela) até [lateMs]. false = decidida:
+     * já contada, ou fora da memória/do prazo (recusada ou expirada) — é o que a taxa de aceitação
+     * (`core/accept/RideRates`) usa para saber se a oferta já conta como não aceita.
+     */
+    fun canStillCount(key: K, now: Long): Boolean {
+        if (key in counted) return false
+        val o = offers.firstOrNull { it.key == key } ?: return false
+        val age = now - o.lastAt
+        if (age <= freshMs) return true
+        val idle = o.idleAt
+        if (o.duringTrip && age <= queuedMs && (idle == null || now - idle <= IDLE_GRACE_MS)) return true
+        return idle == null && age <= lateMs
+    }
+
+    /**
      * Oferta no cartão agora (chamar a cada atualização do cartão). [pickupKm]/[tripKm] conferem a
      * distância das telas seguintes; [expectedMs] = duração prevista (busca + viagem);
      * [pickupMin] = tempo previsto da busca (embarque antes da metade dele não é desta oferta).
