@@ -79,7 +79,6 @@ object RideRatesStore {
             if (read.seen.isNotEmpty()) TripLog.add(ctx, "   tela: " + read.seen.joinToString(" | ").take(SEEN_CHARS))
         }
     }
-    }
 
     /**
      * Corrida aceita que acabou cancelada (busca sem embarque): [offerAt] = 1ª leitura da oferta, [by] =
