@@ -3,6 +3,7 @@ package br.com.mapp.overlay
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
+import br.com.mapp.core.accept.RideRates
 import br.com.mapp.core.bubble.BubbleStyle
 import br.com.mapp.core.card.CardFilter
 import br.com.mapp.core.card.CardFilters
@@ -57,9 +58,30 @@ object OverlayPrefs {
     const val KEY_UBER_EXTRA_ON = "uber_extra_on"
     const val KEY_OFFLINE_PAUSE_MIN = "offline_pause_min"
     const val KEY_OFFLINE_PAUSED_SHIFT = "offline_paused_shift"
+    const val KEY_ACCEPT_MIN = "accept_min"
+    const val KEY_CANCEL_MAX = "cancel_max"
 
     fun of(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+
+    /**
+     * Aviso da taxa de aceitação da Uber abaixo deste % (painel ⚙ do "M" → Taxas da Uber;
+     * `core/accept/RideRates`). 0 = sem aviso; padrão 60%.
+     */
+    fun acceptMin(context: Context): Int = of(context).getInt(KEY_ACCEPT_MIN, RideRates.DEFAULT_ACCEPT_MIN)
+        .takeIf { it in RideRates.ACCEPT_MIN_STEPS } ?: RideRates.DEFAULT_ACCEPT_MIN
+
+    fun setAcceptMin(context: Context, percent: Int) {
+        of(context).edit().putInt(KEY_ACCEPT_MIN, percent).apply()
+    }
+
+    /** Aviso da taxa de cancelamento da Uber acima deste % (0 = sem aviso; padrão 10%). */
+    fun cancelMax(context: Context): Int = of(context).getInt(KEY_CANCEL_MAX, RideRates.DEFAULT_CANCEL_MAX)
+        .takeIf { it in RideRates.CANCEL_MAX_STEPS } ?: RideRates.DEFAULT_CANCEL_MAX
+
+    fun setCancelMax(context: Context, percent: Int) {
+        of(context).edit().putInt(KEY_CANCEL_MAX, percent).apply()
+    }
 
     /** Ligar o copiloto sozinho com a Uber aberta e online (tela inicial; padrão: ligado). */
     fun isAutoStartOn(context: Context): Boolean = of(context).getBoolean(KEY_AUTO_START_ON, true)

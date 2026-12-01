@@ -6,6 +6,7 @@ import br.com.mapp.core.repo.Repositories
 import br.com.mapp.data.DataModule
 import br.com.mapp.finance.FixedCostsSync
 import br.com.mapp.overlay.CopilotAutoStart
+import br.com.mapp.overlay.RideRatesStore
 import org.osmdroid.config.Configuration
 
 class MappApp : Application() {
@@ -18,6 +19,8 @@ class MappApp : Application() {
         PlayBilling.start(this)
         // Uber aberta e online → liga o copiloto sozinho (escuta o leitor desde a abertura do processo).
         CopilotAutoStart.watch(this)
+        // Perfil da Uber aberto (taxas de aceitação e cancelamento): vira a base das taxas do MApp.
+        RideRatesStore.watch(this)
         // Custos fixos: fecha o mês que acabou e acerta o R$ por corrida do dia (o que falta ÷ corridas que faltam).
         FixedCostsSync.refresh(this)
         Configuration.getInstance().apply {

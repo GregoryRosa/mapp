@@ -26,11 +26,20 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import br.com.mapp.core.accept.RateTone
+import br.com.mapp.core.accept.RideRate
+import br.com.mapp.core.accept.RideRates
+import br.com.mapp.core.bubble.BubbleInfo
+import br.com.mapp.core.bubble.BubbleLines
 import br.com.mapp.core.bubble.BubbleSize
 import br.com.mapp.core.bubble.BubbleStyle
 import br.com.mapp.core.bubble.ColorBar
 import br.com.mapp.core.bubble.SparkLevel
 import br.com.mapp.core.bubble.SpinSpeed
+import br.com.mapp.core.bubble.BubbleText
+import br.com.mapp.core.bubble.BubbleTexts
+import br.com.mapp.core.bubble.BubbleTone
+import br.com.mapp.core.bubble.BubbleValues
 import br.com.mapp.core.goal.DayGoal
 import br.com.mapp.core.model.ZoneType
 import br.com.mapp.core.shift.ManualRide
@@ -144,9 +153,9 @@ class QuickBubbleView(
     // ------------------------------------------------------------------ textos do dia (em volta do "M")
 
     /**
-     * Números do dia junto ao "M" (mesma conta de Ganhos e gastos → Hoje) e a meta diária.
-     * Embaixo do "M": [gross] ou [net], conforme [BubbleStyle.showNet]; [net] = lucro líquido, que
-     * enche o anel da meta.
+     * Números do dia junto ao "M" (mesma conta de Ganhos e gastos → Hoje) e a meta diária; [net] =
+     * lucro líquido, que enche o anel da meta. O que aparece em cada linha é escolhido no painel ⚙
+     * ([BubbleStyle.lines]).
      */
     data class DayInfo(
         val km: Double,
@@ -155,22 +164,28 @@ class QuickBubbleView(
         val net: Double,
         val goal: Double?,
         val hasData: Boolean,
+        val rides: Int = 0,
+        val perKm: Double? = null,
+        val perHour: Double? = null,
     )
 
     private var day: DayInfo? = null
+    /** Taxas de aceitação e cancelamento da Uber (`core/accept/RideRates`), contadas pelo copiloto. */
+    private var acceptance: RideRate? = null
+    private var cancellation: RideRate? = null
     private var labelsAttached = false
-    private val kmLabel = dayLabel(DAY_KM)
-    private val costLabel = dayLabel(DAY_COST)
-    private val grossLabel = dayLabel(DAY_GROSS)
-    /** Meta do dia, embaixo do valor (só com meta definida). */
-    private val goalLabel = dayLabel(DAY_TARGET)
+    /** Linhas em cima do "M", da colada no botão para fora. */
+    private val topLabels = List(BubbleLines.SLOTS) { dayLabel(DAY_KM) }
+    /** Linhas embaixo do "M", da colada no botão para fora. */
+    private val bottomLabels = List(BubbleLines.SLOTS) { dayLabel(DAY_GROSS) }
 
     /**
-     * Só números, centralizados com o "M": km e custo em cima, valor bruto ou líquido embaixo e, abaixo
-     * dele, a meta do dia. Contorno preto para ler em fundo claro; sem fundo e não recebe toques.
+     * Textos centralizados com o "M": até 3 linhas em cima e 3 embaixo, com o que foi escolhido no painel
+     * ⚙ (km, custo, bruto, líquido, meta, aceitação, cancelamento...). Contorno preto para ler em fundo
+     * claro; sem fundo e não recebe toques.
      */
     private val labelsRoot = FrameLayout(context).apply {
-        listOf(kmLabel, costLabel, grossLabel, goalLabel).forEach {
+        (topLabels + bottomLabels).forEach {
             addView(it, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(LABEL_LINE_DP)))
         }
         visibility = View.GONE
@@ -178,7 +193,7 @@ class QuickBubbleView(
 
     private val labelsParams = WindowManager.LayoutParams(
         dp(LABEL_WIDTH_DP),
-        dp(4 * LABEL_LINE_DP) + sizePx,
+        dp(2 * BubbleLines.SLOTS * LABEL_LINE_DP) + sizePx,
         host.type,
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
@@ -339,19 +354,16 @@ class QuickBubbleView(
         }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f) }
     }
 
-    /** Número embaixo do "M": bruto (false) ou líquido (true). */
-    private val valueChips = listOf(false to "Bruto", true to "Líquido").associate { (net, label) ->
-        net to button(label) { commitStyle(style.copy(showNet = net)) }
-            .apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f) }
-    }
-
     /** Números em volta do "M": mostrar (true) ou esconder (false). */
     private val textChips = listOf(true to "Mostrar", false to "Esconder").associate { (on, label) ->
         on to button(label) { commitStyle(style.copy(showTexts = on)) }
             .apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f) }
     }
 
-    private val valueBox = section("NÚMEROS EM VOLTA DO M").apply {
+    /** Linhas em volta do "M", arrastando como no Card. */
+    private val linesEditor = BubbleLinesEditor(context) { lines -> commitStyle(style.copy(lines = lines)) }
+
+    private val valueBox = section("INFORMAÇÕES EM VOLTA DO M").apply {
         addView(LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             listOf(true, false).forEachIndexed { i, on ->
@@ -362,22 +374,49 @@ class QuickBubbleView(
             }
         }, fullWidth(6))
         addView(text(11f, color = SECONDARY).apply {
-            text = "Esconder tira os textos (km, custo, valor e meta); o anel da meta continua no botão."
+            text = "Esconder tira os textos; o anel da meta continua no botão. Bruto = tudo o que entrou no dia. " +
+                "Líquido = o que sobra depois do desgaste dos km, dos custos fixos e dos gastos lançados (o do anel da meta)."
         }, fullWidth(4))
-        addView(text(12f, color = SECONDARY).apply { text = "Número embaixo do M" }, fullWidth(8))
-        addView(LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            listOf(false, true).forEachIndexed { i, net ->
-                addView(
-                    valueChips.getValue(net),
-                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (i > 0) marginStart = dp(4) },
-                )
-            }
-        }, fullWidth(6))
+        addView(linesEditor.view, fullWidth(10))
+    }
+
+    // ------------------------------------------------------------------ taxas da Uber
+
+    private val acceptLabel = text(13f, color = WHITE, bold = true)
+    private val acceptDetail = text(11f, color = SECONDARY)
+    private val cancelLabel = text(13f, color = WHITE, bold = true)
+    private val cancelDetail = text(11f, color = SECONDARY)
+    private val acceptMinLabel = text(12f, color = WHITE)
+    private val cancelMaxLabel = text(12f, color = WHITE)
+
+    private val acceptMinBar = StyleBarView(
+        context, StyleBarView.Kind.SPEED, RideRates.ACCEPT_MIN_STEPS.size,
+        onChange = { f -> showLimits(stepAt(RideRates.ACCEPT_MIN_STEPS, f), OverlayPrefs.cancelMax(context)) },
+        onCommit = { f -> OverlayPrefs.setAcceptMin(context, stepAt(RideRates.ACCEPT_MIN_STEPS, f)); bindRates() },
+    )
+    private val cancelMaxBar = StyleBarView(
+        context, StyleBarView.Kind.SPEED, RideRates.CANCEL_MAX_STEPS.size,
+        onChange = { f -> showLimits(OverlayPrefs.acceptMin(context), stepAt(RideRates.CANCEL_MAX_STEPS, f)) },
+        onCommit = { f -> OverlayPrefs.setCancelMax(context, stepAt(RideRates.CANCEL_MAX_STEPS, f)); bindRates() },
+    )
+
+    private val ratesBox = section("TAXAS DA UBER").apply {
+        addView(acceptLabel, fullWidth(6))
+        addView(acceptDetail, fullWidth(2))
+        addView(cancelLabel, fullWidth(8))
+        addView(cancelDetail, fullWidth(2))
+        addView(acceptMinLabel, fullWidth(10))
+        addView(acceptMinBar, fullWidth(2))
+        addView(cancelMaxLabel, fullWidth(10))
+        addView(cancelMaxBar, fullWidth(2))
         addView(text(11f, color = SECONDARY).apply {
-            text = "Bruto = tudo o que entrou no dia. Líquido = o que sobra depois do desgaste dos km, dos custos " +
-                "fixos das corridas finalizadas e dos gastos lançados (o mesmo do anel da meta)."
-        }, fullWidth(4))
+            text = "Aceitação = das últimas 100 ofertas da Uber, quantas você aceitou (recusar ou deixar expirar conta " +
+                "contra; Radar de viagens não conta). Cancelamento = das últimas 100 aceitas, quantas foram canceladas " +
+                "depois do aceite. Para ficar igual ao app da Uber, abra na Uber Menu → sua foto (onde aparecem as " +
+                "taxas): o MApp lê os números e conta a partir deles. O MApp não sabe quem cancelou — " +
+                "cancelamento do passageiro a Uber não conta; abrir o perfil acerta. Uber Pro: aceitação mínima de " +
+                "20% a 60% conforme a cidade; cancelamento máximo de 10% (15% no Ouro)."
+        }, fullWidth(8))
     }
 
     /** Som do aviso de corrida iniciada; tocar escolhe e já toca com o efeito, para ver e ouvir. */
@@ -487,6 +526,7 @@ class QuickBubbleView(
         addView(tripBox, fullWidth(8))
         addView(previewRow, fullWidth(8))
         addView(valueBox, fullWidth(8))
+        addView(ratesBox, fullWidth(8))
         addView(section("TAMANHO").apply {
             addView(iconSizeLabel, fullWidth(8))
             addView(iconSizeBar.view, fullWidth(2))
@@ -870,6 +910,7 @@ class QuickBubbleView(
         rideState = null
         bindRideState()
         bindBars()
+        bindRates()
         showStyle(style)
         val dm = context.resources.displayMetrics
         panelParams.width = dp(PANEL_WIDTH_DP).coerceAtMost(dm.widthPixels - sizePx - dp(16))
@@ -1006,8 +1047,8 @@ class QuickBubbleView(
         soundChips.forEach { (sound, chip) -> paintChip(chip, sound == s.goalSound) }
         sparkChips.forEach { (level, chip) -> paintChip(chip, level == s.sparkLevel) }
         rideChips.forEach { (sound, chip) -> paintChip(chip, sound == s.rideSound) }
-        valueChips.forEach { (net, chip) -> paintChip(chip, net == s.showNet) }
         textChips.forEach { (on, chip) -> paintChip(chip, on == s.showTexts) }
+        linesEditor.bind(s.lines)
         bindDay()
     }
 
@@ -1269,23 +1310,20 @@ class QuickBubbleView(
     /** Textos centralizados com o "M" (a janela pode sair um pouco da tela; os números são curtos). */
     private fun placeLabels() {
         labelsParams.x = bubbleParams.x + sizePx / 2 - labelsParams.width / 2
-        labelsParams.y = bubbleParams.y - 2 * labelLine
+        labelsParams.y = bubbleParams.y - BubbleLines.SLOTS * labelLine
     }
 
     /**
-     * Tamanho da letra, das linhas e da janela dos números: km e custo em cima, bruto/líquido embaixo
-     * do "M" e a meta do dia logo abaixo.
+     * Tamanho da letra, das linhas e da janela dos textos: [BubbleLines.SLOTS] linhas em cima do "M"
+     * (a 1ª colada no botão) e as mesmas embaixo.
      */
     private fun layoutLabels() {
         labelLine = (dp(LABEL_LINE_DP) * labelScale).roundToInt()
         labelsParams.width = max((dp(LABEL_WIDTH_DP) * labelScale).roundToInt(), sizePx + dp(8))
-        labelsParams.height = 4 * labelLine + sizePx
-        listOf(
-            kmLabel to 0,
-            costLabel to labelLine,
-            grossLabel to 2 * labelLine + sizePx,
-            goalLabel to 3 * labelLine + sizePx,
-        ).forEach { (label, top) ->
+        labelsParams.height = 2 * BubbleLines.SLOTS * labelLine + sizePx
+        val tops = topLabels.mapIndexed { i, label -> label to (BubbleLines.SLOTS - 1 - i) * labelLine }
+        val bottoms = bottomLabels.mapIndexed { i, label -> label to BubbleLines.SLOTS * labelLine + sizePx + i * labelLine }
+        (tops + bottoms).forEach { (label, top) ->
             label.layoutParams = (label.layoutParams as FrameLayout.LayoutParams).apply {
                 height = labelLine
                 topMargin = top
@@ -1293,6 +1331,17 @@ class QuickBubbleView(
             label.setSize(LABEL_SP * density * labelScale, 3f * density * labelScale.coerceAtLeast(0.8f))
         }
         placeLabels()
+    }
+
+    /** Taxas de aceitação e de cancelamento da Uber (null = ainda sem conta: copiloto abrindo). */
+    fun updateRates(acceptance: RideRate?, cancellation: RideRate?) {
+        this.acceptance = acceptance
+        this.cancellation = cancellation
+        bindDay()
+        if (panelAttached) {
+            bindRates()
+            remeasurePanel()
+        }
     }
 
     private fun bindDay() {
@@ -1303,24 +1352,117 @@ class QuickBubbleView(
         bubble.setGoal(fraction?.toFloat(), reached)
         bubble.contentDescription = "MApp – toque abre o menu, segure 3 segundos para desligar" +
             (fraction?.let { " · meta do dia ${(it * 100).toInt()}%" } ?: "")
-        // Textos em volta do botão: escondidos nos ajustes = só o botão (o anel da meta continua).
-        val show = d != null && d.hasData && shown.showTexts
+        // Textos em volta do botão (linhas escolhidas no painel ⚙): escondidos = só o botão (o anel da
+        // meta continua). Sem números do dia ainda, só as taxas da Uber aparecem.
+        val hasDay = d != null && d.hasData
+        val hasRates = acceptance?.percent != null || cancellation?.percent != null
+        val show = shown.showTexts && (hasDay || hasRates)
         labelsRoot.visibility = if (show) View.VISIBLE else View.GONE
-        if (!show || d == null) return
-        kmLabel.text = ShiftMath.num(d.km, 1)
-        costLabel.text = ShiftMath.num(d.carCost, 2)
-        // Embaixo: bruto ou líquido (ajustes do botão). Meta batida = lilás; líquido negativo = vermelho.
-        val value = if (shown.showNet) d.net else d.gross
-        grossLabel.text = ShiftMath.num(value, 2)
-        grossLabel.color = when {
-            reached -> DAY_GOAL
-            value < 0 -> DAY_NEGATIVE
-            else -> DAY_GROSS
+        if (!show) return
+        val values = BubbleValues(
+            km = d?.km ?: 0.0,
+            carCost = d?.carCost ?: 0.0,
+            gross = d?.gross ?: 0.0,
+            net = d?.net ?: 0.0,
+            goal = d?.goal,
+            goalReached = reached,
+            rides = d?.rides ?: 0,
+            perKm = d?.perKm,
+            perHour = d?.perHour,
+            acceptance = acceptance,
+            acceptanceTone = RideRates.acceptanceTone(acceptance, OverlayPrefs.acceptMin(context)),
+            cancellation = cancellation,
+            cancellationTone = RideRates.cancellationTone(cancellation, OverlayPrefs.cancelMax(context)),
+        )
+        val (top, bottom) = BubbleTexts.of(shown.lines, values)
+        fun keep(t: BubbleText) = hasDay || t.info in RATE_INFOS
+        fun fill(labels: List<OutlineLabel>, texts: List<BubbleText>) {
+            val shownTexts = texts.filter(::keep)
+            labels.forEachIndexed { i, label ->
+                val t = shownTexts.getOrNull(i)
+                label.visibility = if (t != null) View.VISIBLE else View.GONE
+                if (t != null) {
+                    label.text = t.text
+                    label.color = colorOf(t.tone)
+                }
+            }
         }
-        // Meta do dia (de lucro líquido) embaixo do valor, em azul-claro para não confundir com ele.
-        val goal = d.goal?.takeIf { it > 0 }
-        goalLabel.visibility = if (goal != null) View.VISIBLE else View.GONE
-        if (goal != null) goalLabel.text = "meta " + ShiftMath.num(goal, 0)
+        fill(topLabels, top)
+        fill(bottomLabels, bottom)
+    }
+
+    private fun colorOf(tone: BubbleTone): Int = when (tone) {
+        BubbleTone.KM -> DAY_KM
+        BubbleTone.COST -> DAY_COST
+        BubbleTone.VALUE -> DAY_GROSS
+        BubbleTone.NEGATIVE -> DAY_NEGATIVE
+        BubbleTone.GOAL_REACHED -> DAY_GOAL
+        BubbleTone.TARGET -> DAY_TARGET
+        BubbleTone.PLAIN -> DAY_KM
+        BubbleTone.GOOD -> RATE_GOOD
+        BubbleTone.NEAR -> RATE_NEAR
+        BubbleTone.BAD -> DAY_NEGATIVE
+    }
+
+    // ------------------------------------------------------------------ taxas da Uber (painel ⚙)
+
+    private fun stepAt(steps: List<Int>, fraction: Double): Int =
+        steps[(fraction.coerceIn(0.0, 1.0) * (steps.size - 1)).roundToInt()]
+
+    private fun fractionOf(steps: List<Int>, value: Int): Double {
+        val i = steps.indexOf(value).takeIf { it >= 0 } ?: 0
+        return i.toDouble() / (steps.size - 1)
+    }
+
+    /** Textos dos avisos (também durante o arrasto da barra, antes de gravar). */
+    private fun showLimits(min: Int, max: Int) {
+        acceptMinLabel.text = "Aviso de aceitação abaixo de: " + RideRates.limitLabel(min)
+        cancelMaxLabel.text = "Aviso de cancelamento acima de: " + RideRates.limitLabel(max)
+    }
+
+    /** Seção "Taxas da Uber" do painel: números de agora, de onde vêm e os avisos. */
+    private fun bindRates() {
+        val min = OverlayPrefs.acceptMin(context)
+        val max = OverlayPrefs.cancelMax(context)
+        acceptMinBar.bind(fractionOf(RideRates.ACCEPT_MIN_STEPS, min))
+        cancelMaxBar.bind(fractionOf(RideRates.CANCEL_MAX_STEPS, max))
+        showLimits(min, max)
+        val a = acceptance
+        acceptLabel.text = "Aceitação: " + (a?.rounded?.let { "$it%" } ?: "—")
+        acceptLabel.setTextColor(rateColor(RideRates.acceptanceTone(a, min)))
+        acceptDetail.text = rateDetail(a, "ofertas", "aguardando decisão") +
+            (a?.takeIf(RideRates::settled)?.let { RideRates.refusalsLeft(it, min) }?.takeIf { it > 0 }
+                ?.let { "\nMais $it ${if (it == 1) "recusa" else "recusas"} seguidas e fica abaixo de $min%." } ?: "")
+        val c = cancellation
+        cancelLabel.text = "Cancelamento: " + (c?.rounded?.let { "$it%" } ?: "—")
+        cancelLabel.setTextColor(rateColor(RideRates.cancellationTone(c, max)))
+        cancelDetail.text = rateDetail(c, "aceitas", null) +
+            (c?.takeIf(RideRates::settled)?.let { RideRates.cancelsLeft(it, max) }?.takeIf { it > 0 }
+                ?.let { "\nMais $it ${if (it == 1) "cancelamento" else "cancelamentos"} e passa de $max%." } ?: "")
+    }
+
+    private fun rateDetail(r: RideRate?, what: String, pendingLabel: String?): String {
+        if (r == null) return "Ligando…"
+        val pending = r.pending.takeIf { it > 0 && pendingLabel != null }?.let { " · $it $pendingLabel" } ?: ""
+        val base = r.base
+        return when {
+            base != null -> "Base: ${ShiftMath.num(base.percent, 0)}% lido na Uber em ${timeOf(base.at)}" +
+                (if (r.count > 0) " + ${r.count} $what depois (${r.hits} ${if (what == "aceitas") "canceladas" else "aceitas"})" else "") + pending
+            r.percent == null -> "Nenhuma oferta da Uber contada ainda" + pending
+            else -> "${r.hits} de ${r.count} $what vistas pelo MApp" +
+                (if (r.count < RideRates.WINDOW) " (a Uber conta as últimas ${RideRates.WINDOW})" else "") + pending
+        }
+    }
+
+    private fun timeOf(at: Long): String =
+        java.time.Instant.ofEpochMilli(at).atZone(java.time.ZoneId.systemDefault())
+            .format(java.time.format.DateTimeFormatter.ofPattern("dd/MM HH:mm"))
+
+    private fun rateColor(tone: RateTone): Int = when (tone) {
+        RateTone.NONE -> WHITE
+        RateTone.GOOD -> RATE_GOOD
+        RateTone.NEAR -> RATE_NEAR
+        RateTone.BAD -> DAY_NEGATIVE
     }
 
     // ------------------------------------------------------------------ views
@@ -1411,7 +1553,9 @@ class QuickBubbleView(
         private const val PREVIEW_DP = 52
         private const val LABEL_LINE_DP = 17
         private const val LABEL_SP = 13f
-        private const val LABEL_WIDTH_DP = 96
+        private const val LABEL_WIDTH_DP = 112
+        /** Itens que aparecem mesmo sem números do dia (as taxas são das últimas 100 ofertas). */
+        private val RATE_INFOS = setOf(BubbleInfo.ACCEPTANCE, BubbleInfo.CANCELLATION)
         private const val PANEL_WIDTH_DP = 290
         private const val ACTIVITIES_WIDTH_DP = 320
         private const val CONFIRM_MS = 4_000L
@@ -1446,6 +1590,9 @@ class QuickBubbleView(
         private val DAY_NEGATIVE = 0xFFFF8A80.toInt()
         /** Meta do dia, embaixo do valor: azul-claro, diferente do verde/lilás do valor. */
         private val DAY_TARGET = 0xFF8FD3FF.toInt()
+        /** Taxas da Uber: dentro do Uber Pro (verde) e perto do limite (amarelo); fora = vermelho. */
+        private val RATE_GOOD = 0xFF8EE69A.toInt()
+        private val RATE_NEAR = 0xFFFFD54F.toInt()
         private val GRAY_LIGHT = 0xFF9E9E9E.toInt()
         private val NEON_GREEN = 0xFF00E64D.toInt()
         private val NEON_YELLOW = 0xFFFFD600.toInt()
