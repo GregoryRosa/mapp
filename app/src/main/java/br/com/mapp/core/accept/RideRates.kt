@@ -19,9 +19,71 @@ data class RateOffer(
     val accepted: Boolean?,
     val cancelled: Boolean = false,
     val riderCancelled: Boolean = false,
+    /** Números do cartão: acham o mesmo cartão relido com outro horário ([RideRates.requests]). */
+    val card: RateCard? = null,
 ) {
     /** Aceita (mesmo que cancelada depois): a Uber conta como aceita na taxa de aceitação. */
     val took: Boolean get() = accepted == true || cancelled || riderCancelled
+}
+
+/**
+ * Números do cartão da oferta (preço e trechos). O leitor às vezes perde o cartão por um instante e o
+ * lê de novo como outra oferta (outro horário de 1ª leitura): para a Uber é **uma** solicitação só.
+ */
+data class RateCard(
+    val price: Double,
+    val pickupMin: Int? = null,
+    val pickupKm: Double? = null,
+    val tripMin: Int? = null,
+    val tripKm: Double? = null,
+) {
+    /**
+     * Mesmo cartão? A regra do `reader/OfferTracker`: os trechos que as duas leituras têm precisam
+     * bater (um diferente só com 2+ iguais e o mesmo preço); sem trechos em comum, o mesmo preço.
+     */
+    fun sameAs(o: RateCard): Boolean {
+        val legs = listOf(pickupMin to o.pickupMin, pickupKm to o.pickupKm, tripMin to o.tripMin, tripKm to o.tripKm)
+            .filter { it.first != null && it.second != null }
+        val agree = legs.count { (a, b) -> a!!.toDouble() == b!!.toDouble() }
+        val conflict = legs.size - agree
+        val samePrice = kotlin.math.abs(price - o.price) < 0.005
+        return when {
+            legs.isEmpty() -> samePrice
+            conflict == 0 -> agree >= 2 || samePrice
+            conflict == 1 -> agree >= 2 && samePrice
+            else -> false
+        }
+    }
+}
+
+/**
+ * Marca de aceita dada pelo copiloto agora e ainda não gravada no histórico (a gravação é assíncrona).
+ * Sem isto, logo depois do aceite a oferta já estava "contada" no acompanhamento e ainda sem a marca no
+ * histórico: entrava como **recusa** por um instante — a aceitação caía ao aceitar e o aviso "mais N
+ * recusas" aparecia. A marca daqui vale até o histórico ficar igual a ela.
+ */
+class RateMarks {
+    private val marks = LinkedHashMap<Long, Boolean?>()
+
+    @Synchronized
+    fun set(at: Long, accepted: Boolean?) {
+        marks.remove(at)
+        marks[at] = accepted
+        while (marks.size > MAX) marks.remove(marks.keys.first())
+    }
+
+    /** Marca que vale para a oferta [at]: a do copiloto até o histórico ([stored]) chegar nela. */
+    @Synchronized
+    fun resolve(at: Long, stored: Boolean?): Boolean? {
+        if (!marks.containsKey(at)) return stored
+        val mine = marks[at]
+        if (mine == stored) marks.remove(at)
+        return mine
+    }
+
+    private companion object {
+        const val MAX = 50
+    }
 }
 
 /**
@@ -184,6 +246,8 @@ data class RideRate(
     val count: Int,
     val base: RateBase? = null,
     val pending: Int = 0,
+    /** Aceitação: 1ª leitura da recusa (ou expirada) mais nova já decidida — o aviso de recusa nova. */
+    val lastMissAt: Long? = null,
 ) {
     /** Janela cheia: com a leitura da Uber como base ou com [RideRates.WINDOW] decisões vistas. */
     val full: Boolean get() = base != null || count >= RideRates.WINDOW
@@ -252,14 +316,73 @@ object RideRates {
 
     /**
      * Taxa de aceitação. [pending] diz se a oferta de horário `at` (sem marca) ainda pode virar corrida;
-     * [base] = última taxa lida na Uber.
+     * [base] = última taxa lida na Uber. O mesmo cartão lido duas vezes conta uma vez só ([requests]).
      */
     fun acceptance(offers: List<RateOffer>, pending: (Long) -> Boolean, base: RateBase?): RideRate {
-        val list = offers.sortedBy { it.at }.distinctBy { it.at }
+        val list = requests(offers)
         val open = list.filter { !it.took && it.accepted == null && pending(it.at) }
         val decided = list - open.toSet()
-        return windowed(decided, base, open.size) { it.took }
+        val lastMiss = decided.lastOrNull { !it.took }?.at
+        return windowed(decided, base, open.size) { it.took }.copy(lastMissAt = lastMiss)
     }
+
+    /** Leituras do mesmo cartão a até isto uma da outra são uma solicitação só (o cartão fica ~15–30 s na tela). */
+    const val SAME_CARD_MS = 60_000L
+
+    /**
+     * Solicitações da Uber, da mais antiga para a mais nova: o **mesmo cartão relido** (lido de novo
+     * com outro horário — [RateCard.sameAs], até [SAME_CARD_MS] da leitura anterior) vira uma só. Antes,
+     * aceitando o cartão relido, a leitura anterior dele contava como recusa: +1 aceita e +1 recusa a
+     * cada aceite, e a aceitação **caía ao aceitar**. Fica a leitura aceita; senão a recusada à mão;
+     * senão a mais nova (é ela que o acompanhamento do aceite ainda pode contar).
+     */
+    fun requests(offers: List<RateOffer>): List<RateOffer> {
+        val out = ArrayList<RateOffer>()
+        val lastAt = ArrayList<Long>()
+        val lastCard = ArrayList<RateCard?>()
+        for (o in offers.sortedBy { it.at }.distinctBy { it.at }) {
+            val card = o.card
+            val i = if (card == null) -1 else out.indices.lastOrNull { j ->
+                o.at - lastAt[j] <= SAME_CARD_MS && lastCard[j]?.sameAs(card) == true
+            } ?: -1
+            if (i < 0) {
+                out += o
+                lastAt += o.at
+                lastCard += card
+                continue
+            }
+            val kept = out[i]
+            out[i] = when {
+                kept.took && !o.took -> kept
+                o.took -> o
+                kept.accepted == false -> kept
+                else -> o
+            }
+            lastAt[i] = o.at
+            lastCard[i] = card
+        }
+        return out.sortedBy { it.at }
+    }
+
+    /**
+     * Cartão que saiu da tela há isto sem virar corrida: recusado ou expirado. O aceite ("Encontro
+     * com …") aparece em segundos; a folga cobre a transição da Uber e o Waze por cima.
+     */
+    const val DECIDE_MS = 30_000L
+
+    /**
+     * Oferta sem marca ainda pode virar corrida (fica fora da taxa)? [tracking] = o acompanhamento do
+     * aceite ainda pode contá-la (`TripMatcher.canStillCount`); [queued] = vista com corrida aberta (a
+     * aceita na fila só aparece quando a viagem atual acaba — espera o acompanhamento); [goneForMs] =
+     * há quanto tempo o cartão saiu da tela (null = ainda na tela ou não se sabe).
+     *
+     * Fora de viagem, cartão que sumiu há [DECIDE_MS] sem aceite é recusa **na hora**. Antes ela ficava
+     * pendente até 20 min (o acompanhamento guarda a oferta para achar aceite não lido) e só entrava
+     * quando a corrida seguinte era aceita — a taxa caía justamente ao aceitar. Aceite lido depois
+     * (embarque) ainda marca a oferta como aceita e a taxa volta.
+     */
+    fun stillOpen(tracking: Boolean, queued: Boolean, goneForMs: Long?): Boolean =
+        tracking && (queued || goneForMs == null || goneForMs < DECIDE_MS)
 
     /**
      * Taxa de cancelamento: das aceitas (mesmo canceladas depois), as canceladas pelo motorista. A

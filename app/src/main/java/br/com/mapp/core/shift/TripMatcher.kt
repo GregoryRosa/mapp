@@ -199,6 +199,12 @@ class TripMatcher<K : Any>(
     }
 
     /**
+     * Oferta vista com corrida aberta: se foi aceita, fica na fila e só é contada quando a viagem atual
+     * acaba (taxa de aceitação: espera em vez de virar recusa).
+     */
+    fun isQueued(key: K): Boolean = offers.firstOrNull { it.key == key }?.duringTrip == true
+
+    /**
      * Oferta no cartão agora (chamar a cada atualização do cartão). [pickupKm]/[tripKm] conferem a
      * distância das telas seguintes; [expectedMs] = duração prevista (busca + viagem);
      * [pickupMin] = tempo previsto da busca (embarque antes da metade dele não é desta oferta).
