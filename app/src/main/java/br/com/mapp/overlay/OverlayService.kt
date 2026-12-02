@@ -821,14 +821,22 @@ class OverlayService : LifecycleService() {
         val raw = offer?.raw ?: run { toast("Nenhuma oferta lida ainda"); return }
         val key = raw.key()
         if (key == countedKey) { toast("Esta corrida já foi contada"); return }
+        // +1 numa oferta que a jornada já tem (copiloto reaberto esquece a contada; cartão relido com
+        // outro horário): não soma em dobro.
+        val now = System.currentTimeMillis()
+        if (!auto && ShiftTracker.current(this).value?.hasTripSince(raw.platform, raw.price, raw.capturedAt, now) == true) {
+            TripLog.add(this, "+1 em ${offerLabel(raw)}: já está na jornada, não conta de novo")
+            toast("Esta corrida já foi contada")
+            return
+        }
         // Aceita = em andamento: só entra no lucro ao finalizar (cancelada nunca entra). Se a tela de
         // corrida finalizada já passou depois desta oferta (+1 tocado no fim), já entra finalizada.
         val alreadyFinished = !auto && lastFinishedAt > lastOfferSeenAt
-        val trip = ShiftTrip.from(raw.copy(category = categoryFor(raw)), System.currentTimeMillis(), finished = alreadyFinished)
+        val trip = ShiftTrip.from(raw.copy(category = categoryFor(raw)), now, finished = alreadyFinished)
         ShiftTracker.addTrip(this, trip)
         countedKey = key
         // +1 com a corrida em andamento: o leitor passa a acompanhar o fim dela também.
-        if (!auto && !alreadyFinished) matcher.manualCount(key, System.currentTimeMillis()) else matcher.markCounted(key)
+        if (!auto && !alreadyFinished) matcher.manualCount(key, now) else matcher.markCounted(key)
         saveTripMemory(force = true)
         countedOffer = offer
         // +1 tocado com a corrida já terminada: não manda a notificação da rota.
@@ -1116,7 +1124,18 @@ class OverlayService : LifecycleService() {
      */
     private fun restoreCancelled(ride: CancelledRide, label: String) {
         val now = System.currentTimeMillis()
-        if (ShiftTracker.current(this).value != null) ShiftTracker.addTrip(this, ride.trip)
+        val shift = ShiftTracker.current(this).value
+        // Nos 2 min do aviso a corrida pode ter voltado por outro caminho (+1, o copiloto contou de novo
+        // ao ver o passageiro, marcada em Ofertas): somar de novo deixava ela em dobro na jornada
+        // (Aceitas hoje com 29 e o resumo com 30, 01/12/2026).
+        val offerAt = ride.offer?.raw?.capturedAt ?: (ride.trip.atMillis - Shift.MATCH_BEFORE_MS)
+        if (shift?.hasTripSince(ride.trip.platform, ride.trip.price, offerAt, now) == true) {
+            TripLog.add(this, "↶ $label não foi cancelada: já tinha voltado para a jornada, não soma de novo")
+            tripToast("Corrida de volta: $label já estava na jornada")
+            ratesNudge.value++
+            return
+        }
+        if (shift != null) ShiftTracker.addTrip(this, ride.trip)
         matcher.reopenCancelled(now)
         ride.key?.let { matcher.markCounted(it) }
         saveTripMemory(force = true)

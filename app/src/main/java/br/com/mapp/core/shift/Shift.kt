@@ -150,11 +150,31 @@ data class Shift(
 
     /**
      * Posição da corrida desta oferta na jornada: mesma plataforma e valor, contada perto do horário
-     * em que a oferta apareceu ([offerAt]). -1 = não está.
+     * em que a oferta apareceu ([offerAt]) — a mais perto dele, se houver mais de uma. -1 = não está.
+     * A janela cobre a corrida da fila, contada só quando a viagem atual acaba (até 60 min depois).
      */
-    fun tripIndexFor(platform: Platform, price: Double, offerAt: Long): Int = trips.indexOfFirst {
-        it.platform == platform && abs(it.price - price) < 0.005 &&
-            it.atMillis in (offerAt - MATCH_BEFORE_MS)..(offerAt + MATCH_AFTER_MS)
+    fun tripIndexFor(platform: Platform, price: Double, offerAt: Long): Int {
+        var best = -1
+        var bestGap = Long.MAX_VALUE
+        trips.forEachIndexed { i, t ->
+            if (t.platform != platform || abs(t.price - price) >= 0.005) return@forEachIndexed
+            if (t.atMillis !in (offerAt - MATCH_BEFORE_MS)..(offerAt + MATCH_AFTER_MS)) return@forEachIndexed
+            val gap = abs(t.atMillis - offerAt)
+            if (gap < bestGap) {
+                best = i
+                bestGap = gap
+            }
+        }
+        return best
+    }
+
+    /**
+     * A corrida desta oferta já está na jornada? Mesma plataforma e valor, contada entre a oferta
+     * aparecer ([offerAt]) e [until]. Corrida contada antes da oferta é outra (duas de tarifa mínima
+     * seguidas). Evita somar em dobro no +1 e no "Não foi cancelada".
+     */
+    fun hasTripSince(platform: Platform, price: Double, offerAt: Long, until: Long): Boolean = trips.any {
+        it.platform == platform && abs(it.price - price) < 0.005 && it.atMillis in offerAt..until
     }
 
     /**
@@ -172,9 +192,13 @@ data class Shift(
     }
 
     companion object {
-        /** Corrida contada até 1 min antes / 20 min depois da oferta é a mesma corrida. */
+        /**
+         * Corrida contada até 1 min antes / 60 min depois da oferta é a mesma corrida (60 min = o tempo
+         * que a oferta da fila fica na memória do aceite; com 20 min, desmarcar a corrida da fila em
+         * Ofertas não a tirava da jornada e marcar punha outra).
+         */
         const val MATCH_BEFORE_MS = 60_000L
-        const val MATCH_AFTER_MS = 20 * 60_000L
+        const val MATCH_AFTER_MS = 60 * 60_000L
     }
 }
 
