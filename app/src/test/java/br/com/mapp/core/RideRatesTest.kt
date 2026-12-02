@@ -3,6 +3,8 @@ package br.com.mapp.core
 import br.com.mapp.core.accept.CancelBy
 import br.com.mapp.core.accept.RateBase
 import br.com.mapp.core.accept.RateBases
+import br.com.mapp.core.accept.RateCard
+import br.com.mapp.core.accept.RateMarks
 import br.com.mapp.core.accept.RateReading
 import br.com.mapp.core.accept.RateOffer
 import br.com.mapp.core.accept.RateScreen
@@ -372,6 +374,141 @@ class RideRatesTest {
         m.markCounted(2L)
         assertFalse(m.canStillCount(2L, 21_000L)) // aceita
         assertFalse(m.canStillCount(1L, 21_000L)) // ficou para trás da aceita: recusada
+    }
+
+    // ------------------------------------------------------------------ aceitar nunca baixa a aceitação (01/12/2026)
+
+    @Test fun aceitar_nunca_baixa_e_recusar_nunca_sobe() {
+        val histories = listOf(
+            offers(10) { it < 8 },
+            offers(150) { it % 3 != 0 },
+            history(total = 56, last10 = 7),
+            history(total = 60, last10 = 7),
+        )
+        val bases = listOf(null, RateBase(56.0, 5_000L), RateBase(56.0, 5_000L, 56, 100, 7, 10), RateBase(90.0, 5_000L))
+        for (h in histories) for (b in bases) {
+            var list = h
+            var now = 6_000L
+            repeat(120) { i ->
+                val before = RideRates.acceptance(list, none, b).percent ?: 0.0
+                val accept = (i * 7) % 5 != 0
+                list = list + RateOffer(now++, if (accept) true else null)
+                val after = RideRates.acceptance(list, none, b).percent!!
+                if (accept) assertTrue("aceitou e caiu: $before → $after (base $b)", after >= before - 1e-9)
+                else assertTrue("recusou e subiu: $before → $after (base $b)", after <= before + 1e-9)
+            }
+        }
+    }
+
+    private val cardA = RateCard(12.5, pickupMin = 4, pickupKm = 1.2, tripMin = 15, tripKm = 6.3)
+
+    @Test fun mesmo_cartao_relido_conta_uma_vez_so() {
+        val old = offers(10) { it < 8 } // 80%
+        // O leitor perdeu o cartão e leu de novo (outro horário); o motorista aceitou: 9 de 11, não 9 de 12.
+        val relido = old + RateOffer(100_000, null, card = cardA) + RateOffer(106_000, true, card = cardA.copy(tripKm = null))
+        val r = RideRates.acceptance(relido, none, null)
+        assertEquals(9, r.hits)
+        assertEquals(11, r.count)
+        // Relido e não aceito: uma recusa só.
+        val recusado = old + RateOffer(100_000, null, card = cardA) + RateOffer(106_000, null, card = cardA)
+        assertEquals(11, RideRates.acceptance(recusado, none, null).count)
+        // Aceita a 1ª leitura e a 2ª (o mesmo cartão relido) sobra: continua uma aceita.
+        val primeira = old + RateOffer(100_000, true, card = cardA) + RateOffer(106_000, null, card = cardA)
+        assertEquals(9, RideRates.acceptance(primeira, none, null).hits)
+        assertEquals(11, RideRates.acceptance(primeira, none, null).count)
+    }
+
+    @Test fun cartoes_diferentes_nao_se_juntam() {
+        val outroPreco = RateCard(13.9, pickupMin = 4, pickupKm = 1.2, tripMin = 15, tripKm = 6.3)
+        val outraViagem = RateCard(12.5, pickupMin = 4, pickupKm = 1.2, tripMin = 22, tripKm = 9.1)
+        assertFalse(cardA.sameAs(outroPreco.copy(tripMin = 16)))
+        assertFalse(cardA.sameAs(outraViagem))
+        assertTrue(cardA.sameAs(outroPreco)) // preço mal lido, os 4 trechos iguais
+        assertTrue(cardA.sameAs(cardA.copy(tripKm = 6.8, price = 12.5))) // 1 dígito errado, resto igual
+        val list = listOf(
+            RateOffer(0, null, card = cardA),
+            RateOffer(10_000, true, card = outraViagem),
+            RateOffer(200_000, null, card = cardA), // mesmo cartão, mas minutos depois: outra solicitação
+        )
+        assertEquals(3, RideRates.requests(list).size)
+        // Sem números do cartão (histórico antigo): nada se junta.
+        assertEquals(2, RideRates.requests(listOf(RateOffer(1, null), RateOffer(2, true))).size)
+    }
+
+    @Test fun recusa_decidida_quando_o_cartao_sai_da_tela() {
+        // Na tela, ou saiu há pouco: ainda pode ser o aceite chegando.
+        assertTrue(RideRates.stillOpen(tracking = true, queued = false, goneForMs = null))
+        assertTrue(RideRates.stillOpen(tracking = true, queued = false, goneForMs = 10_000L))
+        // Saiu há 30 s sem aceite: recusada/expirada, mesmo com o acompanhamento ainda guardando.
+        assertFalse(RideRates.stillOpen(tracking = true, queued = false, goneForMs = RideRates.DECIDE_MS))
+        // Vista durante uma viagem: a aceita na fila só aparece quando a viagem acaba — espera.
+        assertTrue(RideRates.stillOpen(tracking = true, queued = true, goneForMs = 5 * 60_000L))
+        assertFalse(RideRates.stillOpen(tracking = false, queued = true, goneForMs = null))
+        val m = TripMatcher<Long>()
+        m.offerSeen(1L, 0L, platform = Platform.UBER)
+        assertFalse(m.isQueued(1L))
+        m.onStage(TripEvent(TripStage.ACCEPTED, "ana", platform = Platform.UBER), 1_000L)
+        m.offerSeen(2L, 60_000L, platform = Platform.UBER)
+        assertTrue(m.isQueued(2L))
+        assertFalse(m.isQueued(99L))
+    }
+
+    @Test fun marca_do_aceite_vale_ate_o_historico_gravar() {
+        val marks = RateMarks()
+        assertNull(marks.resolve(5, null))
+        marks.set(5, true)
+        assertEquals(true, marks.resolve(5, null)) // histórico ainda sem a marca
+        assertEquals(true, marks.resolve(5, true)) // gravou: a marca local sai
+        assertEquals(false, marks.resolve(5, false)) // mudou depois no Histórico: vale o histórico
+        // Desmarcada (cancelada) antes de gravar.
+        marks.set(6, true)
+        marks.set(6, null)
+        assertNull(marks.resolve(6, true))
+    }
+
+    @Test fun recusa_nova_para_o_aviso() {
+        val list = listOf(RateOffer(1, true), RateOffer(2, null), RateOffer(3, true), RateOffer(4, null))
+        assertEquals(4L, RideRates.acceptance(list, none, null).lastMissAt)
+        // A mais nova ainda pendente: o aviso olha a recusa decidida.
+        assertEquals(2L, RideRates.acceptance(list, { it == 4L }, null).lastMissAt)
+        assertNull(RideRates.acceptance(listOf(RateOffer(1, true)), none, null).lastMissAt)
+    }
+
+    /**
+     * O caso do dono (01/12/2026): 8 de 10 (80%); oferta A recusada; 1 min depois aceita a B. Antes: na
+     * hora do aceite a taxa ia a 66,7% (B contada sem a marca gravada + A decidida só agora) e ficava em
+     * 75% — "aceitei e a aceitação caiu". Agora a recusa de A entra quando o cartão dela sai, e o aceite sobe.
+     */
+    @Test fun recusa_e_depois_aceite_a_taxa_sobe_no_aceite() {
+        val old = offers(10) { it < 8 }
+        val m = TripMatcher<Long>()
+        val marks = RateMarks()
+        val gone = HashMap<Long, Long>()
+        val a = 100_000L
+        val b = 160_000L
+        fun rate(db: Map<Long, Boolean?>, now: Long): Double {
+            val list = old + listOf(a, b).filter { it <= now }.map { RateOffer(it, marks.resolve(it, db[it])) }
+            return RideRates.acceptance(list, { at -> RideRates.stillOpen(m.canStillCount(at, now), m.isQueued(at), gone[at]?.let { now - it }) }, null).percent!!
+        }
+        m.offerSeen(a, a, platform = Platform.UBER)
+        assertEquals(80.0, rate(emptyMap(), a + 5_000L), 0.01) // A na tela: pendente
+        gone[a] = a + 15_000L // cartão sumiu (expirou)
+        m.onStage(TripEvent(TripStage.IDLE, platform = Platform.UBER), a + 16_000L)
+        val afterRefusal = rate(emptyMap(), a + 15_000L + RideRates.DECIDE_MS)
+        assertEquals(8.0 / 11 * 100, afterRefusal, 0.01) // a recusa entra agora, não no próximo aceite
+        m.offerSeen(b, b, platform = Platform.UBER)
+        val beforeAccept = rate(emptyMap(), b + 5_000L)
+        // Aceite lido: o acompanhamento conta B antes de o histórico gravar.
+        m.onStage(TripEvent(TripStage.ACCEPTED, "ana", platform = Platform.UBER), b + 6_000L)
+        m.markCounted(b)
+        marks.set(b, true)
+        gone[b] = b + 6_000L
+        val atAccept = rate(emptyMap(), b + 6_000L)
+        val saved = rate(mapOf(b to true), b + 7_000L)
+        assertEquals(beforeAccept, afterRefusal, 0.01)
+        assertTrue("aceitou e caiu: $beforeAccept → $atAccept", atAccept > beforeAccept)
+        assertEquals(75.0, atAccept, 0.01)
+        assertEquals(75.0, saved, 0.01)
     }
 
     @Test fun oferta_na_fila_espera_a_viagem_atual_acabar() {

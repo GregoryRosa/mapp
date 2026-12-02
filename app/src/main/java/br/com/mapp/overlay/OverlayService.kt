@@ -29,6 +29,8 @@ import br.com.mapp.core.sound.OfferSound
 import br.com.mapp.core.sound.OfferSounds
 import br.com.mapp.core.accept.CancelBy
 import br.com.mapp.core.accept.RateBases
+import br.com.mapp.core.accept.RateCard
+import br.com.mapp.core.accept.RateMarks
 import br.com.mapp.core.accept.RateOffer
 import br.com.mapp.core.accept.RateTone
 import br.com.mapp.core.accept.RideRate
@@ -185,6 +187,10 @@ class OverlayService : LifecycleService() {
     private var cancellationRate: RideRate? = null
     /** Refaz as taxas na hora (tela de corrida lida: oferta aceita/decidida), sem esperar o relógio. */
     private val ratesNudge = MutableStateFlow(0)
+    /** Aceite marcado agora e ainda não gravado no histórico: não vira recusa por um instante. */
+    private val rateMarks = RateMarks()
+    /** Quando o cartão de cada oferta saiu da tela: sem aceite em [RideRates.DECIDE_MS], recusa na hora. */
+    private val offerGoneAt = LinkedHashMap<OfferKey, Long>()
     /** Última recusa e último cancelamento já vistos (null = ainda não carregou: não avisa o que é velho). */
     private var lastRefusalAt: Long? = null
     /** Cancelamentos do motorista já vistos (null = ainda não carregou: não avisa os antigos). */
@@ -725,19 +731,29 @@ class OverlayService : LifecycleService() {
         val offers = records.asSequence()
             .filter { RideRates.counts(it.evaluated.raw) }
             .map { r ->
-                val at = r.evaluated.raw.capturedAt
+                val raw = r.evaluated.raw
+                val at = raw.capturedAt
                 val by = cancelled[at]
-                RateOffer(at, r.accepted, cancelled = by == CancelBy.DRIVER || by == CancelBy.ASKING, riderCancelled = by == CancelBy.RIDER)
+                RateOffer(
+                    at,
+                    rateMarks.resolve(at, r.accepted),
+                    cancelled = by == CancelBy.DRIVER || by == CancelBy.ASKING,
+                    riderCancelled = by == CancelBy.RIDER,
+                    card = RateCard(raw.price, raw.pickupMin, raw.pickupKm, raw.tripMin, raw.tripKm),
+                )
             }
             .toList()
-        val pending: (Long) -> Boolean = { at -> matcher.canStillCount(OfferKey(Platform.UBER, at), now) }
+        val pending: (Long) -> Boolean = { at ->
+            val key = OfferKey(Platform.UBER, at)
+            RideRates.stillOpen(matcher.canStillCount(key, now), matcher.isQueued(key), offerGoneAt[key]?.let { now - it })
+        }
         val acceptance = RideRates.acceptance(offers, pending, bases.acceptance)
         val cancellation = RideRates.cancellation(offers, bases.cancellation)
         acceptanceRate = acceptance
         cancellationRate = cancellation
         bubble?.updateRates(acceptance, cancellation)
         // Recusa nova (oferta que já não pode virar corrida) ou cancelamento novo: avisa perto do limite do Uber Pro.
-        val refusalAt = offers.filter { !it.took && (it.accepted == false || !pending(it.at)) }.maxOfOrNull { it.at } ?: 0L
+        val refusalAt = acceptance.lastMissAt ?: 0L
         // Cancelamento conta para o aviso quando é do motorista: respondido "Fui eu" ou sem resposta.
         val driverCancels = cancelled.filterValues { it == CancelBy.DRIVER }.keys
         val newRefusal = lastRefusalAt?.let { refusalAt > it } == true
@@ -1163,6 +1179,11 @@ class OverlayService : LifecycleService() {
         val key = offer.raw.key()
         if (accepted == true && key == markedAcceptedKey) return
         markedAcceptedKey = if (accepted == true) key else null
+        // Taxas: a marca vale já, antes de o histórico gravar (senão a aceita entra como recusa).
+        if (RideRates.counts(offer.raw)) {
+            rateMarks.set(offer.raw.capturedAt, accepted)
+            ratesNudge.value++
+        }
         if (accepted == true) {
             if (notify) {
                 rides?.accepted(key, offer, categoryFor(offer.raw), passenger, onBoard, location?.lastKnown, zones)
@@ -1264,14 +1285,24 @@ class OverlayService : LifecycleService() {
         super.onDestroy()
     }
 
+    /** O cartão da oferta saiu da tela (só a 1ª vez conta). */
+    private fun offerGone(key: OfferKey) {
+        if (key in offerGoneAt) return
+        offerGoneAt[key] = System.currentTimeMillis()
+        while (offerGoneAt.size > TripMatcher.MAX_OFFERS * 2) offerGoneAt.remove(offerGoneAt.keys.first())
+    }
+
     private fun render(offer: EvaluatedOffer?) {
         if (offer == null) {
+            lastOffer?.raw?.key()?.let { offerGone(it) }
             card?.dismiss()
             return
         }
         // Endereço lido depois (quadro mais completo) não é oferta nova: nada de repetir a voz.
         val key = offer.raw.key()
         lastOfferSeenAt = System.currentTimeMillis()
+        offerGoneAt.remove(key)
+        lastOffer?.raw?.key()?.takeIf { it != key }?.let { offerGone(it) }
         // Km e duração prevista: conferem a tela seguinte e decidem fim × cancelamento não lidos.
         matcher.offerSeen(
             key,
