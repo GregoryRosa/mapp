@@ -32,8 +32,23 @@ data class ShiftTrip(
     val pickupKm: Double?,
     val tripKm: Double?,
     val finished: Boolean = true,
+    /** Km rodados de verdade (GPS) indo buscar o passageiro: do aceite até o embarque. */
+    val gpsPickupKm: Double = 0.0,
+    /** Km rodados de verdade (GPS) com o passageiro: do embarque até a corrida finalizar. */
+    val gpsTripKm: Double = 0.0,
+    /** Passageiro já embarcou (os km do GPS passam a ser da viagem). */
+    val boarded: Boolean = false,
 ) {
+    /** Km da busca: o do GPS quando mediu, senão o anunciado na oferta. */
+    val realPickupKm: Double? get() = if (gpsPickupKm >= MIN_GPS_KM) gpsPickupKm else pickupKm
+
+    /** Km da viagem: o do GPS quando mediu, senão o anunciado na oferta. */
+    val realTripKm: Double? get() = if (gpsTripKm >= MIN_GPS_KM) gpsTripKm else tripKm
+
     companion object {
+        /** Abaixo disso o GPS não mediu a corrida (ruído): vale o km da oferta. */
+        const val MIN_GPS_KM = 0.05
+
         fun from(offer: RawOffer, atMillis: Long, finished: Boolean = true) = ShiftTrip(
             atMillis = atMillis,
             platform = offer.platform,
@@ -106,7 +121,27 @@ data class Shift(
 
     fun resume(now: Long): Shift = if (paused) copy(resumedAt = now, kmWhilePaused = false) else this
 
-    fun addKm(km: Double): Shift = if (km > 0) copy(gpsKm = gpsKm + km) else this
+    /**
+     * Km do GPS: entram na jornada e, **a partir do aceite**, na corrida em andamento (a aceita mais
+     * antiga ainda aberta — a da fila só começa a contar quando a atual acaba, sem contar em dobro):
+     * busca até o embarque, viagem depois dele.
+     */
+    fun addKm(km: Double): Shift {
+        if (km <= 0) return this
+        val i = trips.indexOfFirst { !it.finished }
+        val next = copy(gpsKm = gpsKm + km)
+        if (i < 0) return next
+        val t = trips[i]
+        val updated = if (t.boarded) t.copy(gpsTripKm = t.gpsTripKm + km) else t.copy(gpsPickupKm = t.gpsPickupKm + km)
+        return next.copy(trips = trips.mapIndexed { j, x -> if (j == i) updated else x })
+    }
+
+    /** Passageiro embarcou na corrida aberta mais antiga ([platform], ou de qualquer app). */
+    fun markBoarded(platform: Platform? = null): Shift {
+        val i = trips.indexOfFirst { !it.finished && (platform == null || it.platform == platform) }
+        if (i < 0 || trips[i].boarded) return this
+        return copy(trips = trips.mapIndexed { j, t -> if (j == i) t.copy(boarded = true) else t })
+    }
 
     fun addTrip(trip: ShiftTrip): Shift = copy(trips = trips + trip)
 
@@ -289,13 +324,13 @@ object ShiftMath {
         val costPerKm = shift.costPerKm ?: costPerKm
         val trips = shift.trips.filter { it.finished }
         val revenue = trips.sumOf { it.price }
-        val withTrip = trips.sumOf { it.tripKm ?: 0.0 }
-        val offersKm = trips.sumOf { (it.pickupKm ?: 0.0) + (it.tripKm ?: 0.0) }
+        val withTrip = trips.sumOf { it.realTripKm ?: 0.0 }
+        val offersKm = trips.sumOf { (it.realPickupKm ?: 0.0) + (it.realTripKm ?: 0.0) }
         val total = if (shift.gpsKm > 0) shift.gpsKm else offersKm
         val hours = shift.elapsedMs(now) / 3_600_000.0
         val fixedCost = fixedCostOf(shift, fixedShare)
         val cost = total * costPerKm + fixedCost
-        val withKm = trips.mapNotNull { it.tripKm }
+        val withKm = trips.mapNotNull { it.realTripKm }
         return ShiftSummary(
             hours = hours,
             trips = trips.size,
@@ -578,7 +613,7 @@ object PeriodMath {
 
         val rides = inPeriod.flatMap { s -> s.trips.filter { it.finished } } +
             loose.map { ShiftTrip.from(it.evaluated.raw, it.evaluated.raw.capturedAt) }
-        val tripKms = rides.mapNotNull { it.tripKm }
+        val tripKms = rides.mapNotNull { it.realTripKm }
         val fixedCost = summaries.sumOf { it.fixedCost }
         val shiftsGross = summaries.sumOf { it.revenue } // base dos fixos: só as corridas das jornadas
         val expenseList = inRange.filter { it.kind == EntryKind.EXPENSE }
@@ -705,10 +740,10 @@ object ShiftCodec {
         s.trips.forEach { t ->
             append('\n')
             append(
-                listOf(
+                (listOf(
                     t.atMillis, t.platform.name, clean(t.category), t.price, t.pickupKm ?: "", t.tripKm ?: "",
                     if (t.finished) "" else "0",
-                ).joinToString(SEP),
+                ) + gpsFields(t)).joinToString(SEP),
             )
         }
     }
@@ -740,6 +775,9 @@ object ShiftCodec {
                         pickupKm = c[4].toDoubleOrNull(),
                         tripKm = c[5].toDoubleOrNull(),
                         finished = c.getOrNull(6) != "0", // gravações antigas: finalizada
+                        gpsPickupKm = c.getOrNull(7)?.toDoubleOrNull() ?: 0.0, // antigas: sem km do GPS
+                        gpsTripKm = c.getOrNull(8)?.toDoubleOrNull() ?: 0.0,
+                        boarded = c.getOrNull(9) == "1",
                     )
                 },
             )
@@ -756,6 +794,11 @@ object ShiftCodec {
     /** Jornadas ilegíveis são puladas (não apagam as outras). */
     fun decodeList(text: String?): List<Shift> =
         if (text.isNullOrBlank()) emptyList() else text.split(RECORD).mapNotNull { decode(it) }
+
+    /** Km do GPS da corrida: só gravados quando existem (as outras corridas ficam como antes). */
+    private fun gpsFields(t: ShiftTrip): List<Any> =
+        if (t.gpsPickupKm == 0.0 && t.gpsTripKm == 0.0 && !t.boarded) emptyList()
+        else listOf(t.gpsPickupKm, t.gpsTripKm, if (t.boarded) "1" else "")
 
     private fun clean(v: String?) = v?.replace('\t', ' ')?.replace('\n', ' ') ?: ""
 }

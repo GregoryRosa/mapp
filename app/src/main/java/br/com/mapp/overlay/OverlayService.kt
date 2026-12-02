@@ -965,6 +965,8 @@ class OverlayService : LifecycleService() {
         if (match.started && offer == null) {
             event.passenger?.let { tripToast("Viagem iniciada ✓ ${it.replaceFirstChar { c -> c.uppercase() }} embarcou") }
         }
+        // Embarcou: os km do GPS da corrida aberta passam a ser da viagem (antes: busca).
+        if (event.stage == TripStage.ON_TRIP) ShiftTracker.markBoarded(this, event.platform)
         when (event.stage) {
             TripStage.ACCEPTED, TripStage.ON_TRIP -> {
                 if (offer != null) {

@@ -154,6 +154,9 @@ object ShiftTracker {
 
     fun addKm(ctx: Context, km: Double) = update(ctx) { it?.addKm(km) }
 
+    /** Passageiro embarcou: os km do GPS da corrida aberta passam a ser da viagem. */
+    fun markBoarded(ctx: Context, platform: Platform? = null) = update(ctx) { it?.markBoarded(platform) }
+
     fun addTrip(ctx: Context, trip: ShiftTrip) = update(ctx) { it?.addTrip(trip) }
 
     fun undoLastTrip(ctx: Context) = update(ctx) { it?.undoLastTrip() }
