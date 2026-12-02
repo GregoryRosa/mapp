@@ -182,6 +182,12 @@ class OverlayService : LifecycleService() {
     /** Corridas aceitas em andamento: atual e próxima no menu Atividades do "M". */
     private val activeRides = ActiveRides<OfferKey, Accepted>()
 
+    /**
+     * Último Card que apareceu depois da corrida atual e não foi aceito: o menu Atividades mostra
+     * como "próxima" (se apareceu Card, a corrida seguinte não foi aceita). Sempre o mais novo.
+     */
+    private var nextCard: Accepted? = null
+
     // ---- Taxas da Uber (aceitação e cancelamento) ----
     private var acceptanceRate: RideRate? = null
     private var cancellationRate: RideRate? = null
@@ -350,7 +356,21 @@ class OverlayService : LifecycleService() {
                 onBoard = onBoard,
                 acceptedAt = acceptedAt,
             )
-            return RideActivities(current?.toActivity(), next?.toActivity(), location?.lastKnown, zones)
+            // Sem próxima aceita: vale o último Card que apareceu depois da corrida atual.
+            val cardNext = nextCard?.takeIf {
+                current != null && it.offer.raw.key() != current.key && it.offer.raw.capturedAt >= current.acceptedAt
+            }?.let {
+                RideActivity(
+                    key = it.offer.raw.key(),
+                    offer = it.offer,
+                    category = it.category ?: categoryFor(it.offer.raw),
+                    passenger = null,
+                    onBoard = false,
+                    acceptedAt = it.offer.raw.capturedAt,
+                )
+            }
+            if (current == null) nextCard = null
+            return RideActivities(current?.toActivity(), next?.toActivity() ?: cardNext, location?.lastKnown, zones)
         }
 
         override fun rideState(): ManualRide.State =
@@ -1333,6 +1353,11 @@ class OverlayService : LifecycleService() {
             pickupMin = offer.raw.pickupMin,
         )
         remember(offer)
+        // Card novo com corrida em andamento = "próxima" nas Atividades, mesmo sem aceitar.
+        if (activeRides.data(key) == null && (activeRides.size > 0 || matcher.openRides > 0)) {
+            nextCard = Accepted(offer, categoryFor(offer.raw))
+            bubble?.refreshActivities()
+        }
         saveTripMemory()
         if (lastOffer?.raw?.key() != key) {
             val r = offer.raw
