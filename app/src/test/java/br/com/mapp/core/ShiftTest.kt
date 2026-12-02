@@ -65,6 +65,47 @@ class ShiftTest {
         assertEquals(-1, s.tripIndexFor(Platform.UBER, 14.06, offerAt + 2 * h))
     }
 
+    @Test fun corrida_da_fila_contada_depois_de_20_min_e_achada_em_ofertas() {
+        val offerAt = 10 * h
+        // Aceita durante outra viagem, contada só 35 min depois (quando o passageiro novo apareceu).
+        val fila = ShiftTrip(offerAt + 35 * 60_000, Platform.UBER, "Comfort", 31.40, 2.0, 9.0)
+        val s = Shift(startedAt = 8 * h, trips = listOf(fila))
+        val marcada = ShiftTrip(offerAt, Platform.UBER, null, 31.40, 2.0, 9.0)
+        assertEquals(0, s.tripIndexFor(Platform.UBER, 31.40, offerAt))
+        assertEquals(s, s.withTrip(marcada, offerAt, present = true)) // marcar não põe outra
+        assertTrue(s.withTrip(marcada, offerAt, present = false).trips.isEmpty()) // desmarcar tira
+        // Oferta de 1 h antes: a corrida passa de 60 min dela, é outra.
+        assertEquals(-1, s.tripIndexFor(Platform.UBER, 31.40, offerAt - 62 * 60_000))
+    }
+
+    @Test fun corrida_em_dobro_desmarcar_tira_a_copia_mais_perto() {
+        val offerAt = 10 * h
+        val contada = ShiftTrip(offerAt + 30_000, Platform.UBER, null, 31.40, 2.0, 9.0)
+        val deVolta = ShiftTrip(offerAt + 4 * 60_000, Platform.UBER, null, 31.40, 2.0, 9.0)
+        val s = Shift(startedAt = 8 * h, trips = listOf(contada, deVolta))
+        assertEquals(0, s.tripIndexFor(Platform.UBER, 31.40, offerAt))
+        val marcada = ShiftTrip(offerAt, Platform.UBER, null, 31.40, 2.0, 9.0)
+        // Desmarcar e marcar de novo em Ofertas acerta o dia: sobra uma só.
+        val certa = s.withTrip(marcada, offerAt, present = false).withTrip(marcada, offerAt, present = true)
+        assertEquals(listOf(deVolta), certa.trips)
+    }
+
+    @Test fun corrida_ja_na_jornada_nao_soma_de_novo() {
+        val offerAt = 10 * h
+        val now = offerAt + 5 * 60_000
+        // Voltou pelo +1 (contada depois da oferta) ou marcada em Ofertas (no horário da oferta).
+        val maisUm = Shift(startedAt = 8 * h, trips = listOf(ShiftTrip(offerAt + 3 * 60_000, Platform.UBER, null, 31.40, 2.0, 9.0)))
+        val ofertas = Shift(startedAt = 8 * h, trips = listOf(ShiftTrip(offerAt, Platform.UBER, null, 31.40, 2.0, 9.0)))
+        assertTrue(maisUm.hasTripSince(Platform.UBER, 31.40, offerAt, now))
+        assertTrue(ofertas.hasTripSince(Platform.UBER, 31.40, offerAt, now))
+        // Tarifa mínima seguida: a corrida de antes da oferta é outra.
+        val antes = Shift(startedAt = 8 * h, trips = listOf(ShiftTrip(offerAt - 20_000, Platform.UBER, null, 7.50, 0.5, 1.2)))
+        assertFalse(antes.hasTripSince(Platform.UBER, 7.50, offerAt, now))
+        // Outro valor ou outro app: não é ela.
+        assertFalse(maisUm.hasTripSince(Platform.UBER, 31.41, offerAt, now))
+        assertFalse(maisUm.hasTripSince(Platform.NINETY_NINE, 31.40, offerAt, now))
+    }
+
     @Test fun jornada_dona_da_oferta() {
         val utc = ZoneId.of("UTC")
         val d = 24 * h
