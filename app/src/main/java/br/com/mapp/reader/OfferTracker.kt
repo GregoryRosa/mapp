@@ -1,5 +1,6 @@
 package br.com.mapp.reader
 
+import br.com.mapp.core.accept.RideRates
 import br.com.mapp.core.model.Platform
 import br.com.mapp.core.model.RawOffer
 import java.util.EnumMap
@@ -237,6 +238,8 @@ class OfferTracker(
             // Paradas: o quadro que leu mais endereços de parada completa; o aviso ("2 paradas") fica com o maior.
             stopAddresses = if (samePrice && frame.stopAddresses.size > current.stopAddresses.size) frame.stopAddresses else current.stopAddresses,
             stopCount = if (samePrice) maxOf(current.stopCount, frame.stopCount) else current.stopCount,
+            // Selo "Exclusivo" (taxa de aceitação) que o 1º quadro não leu: fica o texto do quadro que leu.
+            rawText = if (!RideRates.isExclusive(current.rawText) && RideRates.isExclusive(frame.rawText)) frame.rawText else current.rawText,
         )
     }
 

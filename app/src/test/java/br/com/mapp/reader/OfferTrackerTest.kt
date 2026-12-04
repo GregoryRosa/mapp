@@ -91,6 +91,21 @@ class OfferTrackerTest {
         assertEquals(2, published.size)
     }
 
+    @Test fun selo_exclusivo_lido_num_quadro_seguinte_fica_na_oferta() {
+        // Taxa de aceitação só com as exclusivas: o 1º quadro não leu o selo, o seguinte leu.
+        val t = tracker()
+        val semSelo = offer.copy(rawText = "UberX\nR$ 24,54")
+        t.cycle(1_000) { if (it == Mode.WINDOW) semSelo else null }
+        t.cycle(2_800) { if (it == Mode.WINDOW) offer.copy(rawText = "UberX\nExclusivo\nR$ 24,54", capturedAt = 2L) else null }
+        assertEquals(2, published.size)
+        assertEquals(1L, t.shown?.capturedAt) // mesma oferta
+        assertTrue(t.shown!!.rawText.contains("Exclusivo"))
+        // Quadro seguinte sem o selo não tira.
+        t.cycle(4_600) { if (it == Mode.WINDOW) semSelo.copy(capturedAt = 3L) else null }
+        assertEquals(2, published.size)
+        assertTrue(t.shown!!.rawText.contains("Exclusivo"))
+    }
+
     @Test fun quadros_alternando_tempo_lido_e_nao_lido_nao_piscam() {
         // 13/11: tempo total e R$/h piscavam — um quadro lia "11 minutos" da viagem, o outro não.
         val t = tracker()

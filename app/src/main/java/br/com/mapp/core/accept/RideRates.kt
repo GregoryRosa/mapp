@@ -21,6 +21,11 @@ data class RateOffer(
     val riderCancelled: Boolean = false,
     /** Números do cartão: acham o mesmo cartão relido com outro horário ([RideRates.requests]). */
     val card: RateCard? = null,
+    /**
+     * Cartão com o selo **Exclusivo** (a solicitação foi só para você): só essas entram na taxa de
+     * aceitação, como na Uber ("Solicitações de viagem exclusivas"). Lido em [RideRates.isExclusive].
+     */
+    val exclusive: Boolean = true,
 ) {
     /** Aceita (mesmo que cancelada depois): a Uber conta como aceita na taxa de aceitação. */
     val took: Boolean get() = accepted == true || cancelled || riderCancelled
@@ -263,8 +268,9 @@ enum class RateTone { NONE, GOOD, NEAR, BAD }
  * **Taxas de aceitação e de cancelamento da Uber**, contadas pelo MApp (Kotlin puro).
  *
  * Regras da Uber (termos do Uber Pro e blog da Uber, 2026):
- * - **aceitação** = % das últimas [WINDOW] solicitações **exclusivas** recebidas que foram aceitas;
- *   recusar ou **deixar expirar** conta como não aceita; o Radar de viagens não entra;
+ * - **aceitação** = % das últimas [WINDOW] solicitações **exclusivas** recebidas que foram aceitas
+ *   (cartão com o selo "Exclusivo" — [isExclusive]; sem o selo não entra); recusar ou **deixar
+ *   expirar** conta como não aceita; o Radar de viagens não entra;
  * - **cancelamento** = % das últimas [WINDOW] solicitações **aceitas** que o motorista cancelou depois
  *   do aceite (cancelamento do passageiro, passageiro que não apareceu e motivo de segurança não contam).
  *
@@ -308,18 +314,38 @@ object RideRates {
     /** Conta firme o bastante para avisar: base da Uber, janela cheia ou [SETTLED_COUNT] decisões. */
     fun settled(rate: RideRate): Boolean = rate.percent != null && (rate.full || rate.count >= SETTLED_COUNT)
 
-    /** Oferta que entra nas taxas: da Uber, lida na tela (não inserida à mão) e fora do Radar de viagens. */
+    /**
+     * Oferta que entra nas taxas: da Uber, lida na tela (não inserida à mão) e fora do Radar de viagens.
+     * Na **aceitação** vale só a exclusiva ([isExclusive], filtrada em [acceptance]); no cancelamento,
+     * toda aceita.
+     */
     fun counts(raw: RawOffer): Boolean =
         raw.platform == Platform.UBER &&
             !raw.rawText.contains(ManualTrip.TAG) &&
             !raw.rawText.contains("radar", ignoreCase = true)
 
     /**
+     * O cartão mostra o selo "Exclusivo"/"Exclusiva" (texto lido da tela)? A Uber só conta na aceitação
+     * as solicitações exclusivas. Tolera os erros comuns do OCR ("Exc1usivo", "Exciusivo", "Exclusiv0").
+     */
+    fun isExclusive(rawText: String): Boolean {
+        if (rawText.isEmpty()) return false
+        val t = Normalizer.normalize(rawText.lowercase(), Normalizer.Form.NFD)
+            .replace(ACCENTS, "")
+            .replace('1', 'l').replace('|', 'l').replace('0', 'o')
+        return EXCLUSIVE.containsMatchIn(t)
+    }
+
+    private val EXCLUSIVE = Regex("exc[li]us[il]v[eoa]")
+    private val ACCENTS = Regex("\\p{M}+")
+
+    /**
      * Taxa de aceitação. [pending] diz se a oferta de horário `at` (sem marca) ainda pode virar corrida;
      * [base] = última taxa lida na Uber. O mesmo cartão lido duas vezes conta uma vez só ([requests]).
      */
     fun acceptance(offers: List<RateOffer>, pending: (Long) -> Boolean, base: RateBase?): RideRate {
-        val list = requests(offers)
+        // Só as exclusivas, como a Uber. O mesmo cartão relido é juntado antes: um quadro sem o selo não tira a oferta.
+        val list = requests(offers).filter { it.exclusive }
         val open = list.filter { !it.took && it.accepted == null && pending(it.at) }
         val decided = list - open.toSet()
         val lastMiss = decided.lastOrNull { !it.took }?.at
@@ -352,12 +378,14 @@ object RideRates {
                 continue
             }
             val kept = out[i]
-            out[i] = when {
+            val pick = when {
                 kept.took && !o.took -> kept
                 o.took -> o
                 kept.accepted == false -> kept
                 else -> o
             }
+            // Selo lido em qualquer uma das leituras vale para o cartão.
+            out[i] = if (pick.exclusive || !(kept.exclusive || o.exclusive)) pick else pick.copy(exclusive = true)
             lastAt[i] = o.at
             lastCard[i] = card
         }
