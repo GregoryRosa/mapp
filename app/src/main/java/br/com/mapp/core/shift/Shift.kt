@@ -38,6 +38,12 @@ data class ShiftTrip(
     val gpsTripKm: Double = 0.0,
     /** Passageiro já embarcou (os km do GPS passam a ser da viagem). */
     val boarded: Boolean = false,
+    /**
+     * Meta do dia já batida: o que a corrida deixou (valor − % dos fixos) foi **abater o custo fixo do
+     * mês** em vez de somar no lucro do dia (`core/goal/GoalAdvance`). Conta como custo fixo pago
+     * ([ShiftMath.fixedCostOf]) e baixa a % dos fixos dos próximos dias ([FixedPlan]).
+     */
+    val fixedExtra: Double = 0.0,
 ) {
     /** Km da busca: o do GPS quando mediu, senão o anunciado na oferta. */
     val realPickupKm: Double? get() = if (gpsPickupKm >= MIN_GPS_KM) gpsPickupKm else pickupKm
@@ -113,6 +119,16 @@ data class Shift(
 
     /** Valor bruto das corridas finalizadas (a base dos custos fixos da jornada). */
     val finishedGross: Double get() = trips.filter { it.finished }.sumOf { it.price }
+
+    /** Lucro acima da meta que as corridas finalizadas mandaram para o custo fixo do mês ([ShiftTrip.fixedExtra]). */
+    val fixedExtra: Double get() = trips.filter { it.finished }.sumOf { it.fixedExtra }
+
+    /** A corrida ([atMillis] + [platform]) mandou [amount] para o custo fixo do mês (meta batida). */
+    fun withFixedExtra(atMillis: Long, platform: Platform, amount: Double): Shift {
+        val i = trips.indexOfFirst { it.atMillis == atMillis && it.platform == platform }
+        if (i < 0) return this
+        return copy(trips = trips.mapIndexed { j, t -> if (j == i) t.copy(fixedExtra = max(0.0, amount)) else t })
+    }
 
     fun elapsedMs(now: Long): Long = activeMs + (resumedAt?.let { max(0, now - it) } ?: 0)
 
@@ -353,9 +369,10 @@ object ShiftMath {
      * Custos fixos que a jornada desconta (a regra do [summary], usada também pelo rateio do mês em
      * [FixedPlan]): [Shift.fixedShare] gravada × bruto das finalizadas; senão o legado
      * [Shift.fixedPerRide] × finalizadas; senão, encerrada antes dos fixos ([Shift.costPerKm] gravado)
-     * = 0; aberta = bruto × [fixedShare] (a % do dia).
+     * = 0; aberta = bruto × [fixedShare] (a % do dia). **Mais** o lucro acima da meta que foi abater o
+     * custo fixo do mês ([Shift.fixedExtra]).
      */
-    fun fixedCostOf(shift: Shift, fixedShare: Double = 0.0): Double = when {
+    fun fixedCostOf(shift: Shift, fixedShare: Double = 0.0): Double = shift.fixedExtra + when {
         shift.fixedShare != null -> shift.finishedGross * shift.fixedShare
         shift.fixedPerRide != null -> shift.trips.count { it.finished } * shift.fixedPerRide
         shift.costPerKm != null -> 0.0
@@ -542,10 +559,15 @@ data class PeriodTotals(
     /** Parte do [carCost] que é custo fixo (seguro, financiamento...): % do valor de cada corrida finalizada. */
     val fixedCost: Double = 0.0,
     /**
-     * % efetiva dos custos fixos no período (0,25 = 25%): [fixedCost] ÷ bruto das corridas finalizadas
-     * das jornadas (as de fora de jornada não pagam fixo). null sem custo fixo.
+     * % efetiva dos custos fixos no período (0,25 = 25%): [fixedCost] sem o [goalExtra] ÷ bruto das
+     * corridas finalizadas das jornadas (as de fora de jornada não pagam fixo). null sem custo fixo.
      */
     val fixedShare: Double? = null,
+    /**
+     * Parte do [fixedCost] que veio do lucro acima da meta do dia (meta batida: as corridas seguintes
+     * abatem o custo fixo do mês — [ShiftTrip.fixedExtra]).
+     */
+    val goalExtra: Double = 0.0,
 ) {
     /** Parte do [carCost] que é desgaste (km × custo/km). */
     val kmCost: Double get() = carCost - fixedCost
@@ -615,6 +637,7 @@ object PeriodMath {
             loose.map { ShiftTrip.from(it.evaluated.raw, it.evaluated.raw.capturedAt) }
         val tripKms = rides.mapNotNull { it.realTripKm }
         val fixedCost = summaries.sumOf { it.fixedCost }
+        val goalExtra = inPeriod.sumOf { it.fixedExtra }
         val shiftsGross = summaries.sumOf { it.revenue } // base dos fixos: só as corridas das jornadas
         val expenseList = inRange.filter { it.kind == EntryKind.EXPENSE }
 
@@ -651,7 +674,11 @@ object PeriodMath {
                 .map { (category, list) -> CostAmount(category, list.sumOf { it.amount }) },
             splitEstimated = estimated,
             fixedCost = fixedCost,
-            fixedShare = if (fixedCost > 0 && shiftsGross > 0) fixedCost / shiftsGross else null,
+            // A % é a regra do rateio: o lucro acima da meta que abateu os fixos fica de fora (vem em goalExtra).
+            fixedShare = (fixedCost - goalExtra).let { byShare ->
+                if (byShare > 0.005 && shiftsGross > 0) byShare / shiftsGross else null
+            },
+            goalExtra = goalExtra,
         )
     }
 
@@ -778,6 +805,7 @@ object ShiftCodec {
                         gpsPickupKm = c.getOrNull(7)?.toDoubleOrNull() ?: 0.0, // antigas: sem km do GPS
                         gpsTripKm = c.getOrNull(8)?.toDoubleOrNull() ?: 0.0,
                         boarded = c.getOrNull(9) == "1",
+                        fixedExtra = c.getOrNull(10)?.toDoubleOrNull()?.takeIf { it > 0 } ?: 0.0, // antigas: nada abatido
                     )
                 },
             )
@@ -795,10 +823,16 @@ object ShiftCodec {
     fun decodeList(text: String?): List<Shift> =
         if (text.isNullOrBlank()) emptyList() else text.split(RECORD).mapNotNull { decode(it) }
 
-    /** Km do GPS da corrida: só gravados quando existem (as outras corridas ficam como antes). */
-    private fun gpsFields(t: ShiftTrip): List<Any> =
-        if (t.gpsPickupKm == 0.0 && t.gpsTripKm == 0.0 && !t.boarded) emptyList()
-        else listOf(t.gpsPickupKm, t.gpsTripKm, if (t.boarded) "1" else "")
+    /**
+     * Km do GPS da corrida e o que ela abateu do custo fixo do mês: só gravados quando existem (as
+     * outras corridas ficam como antes). O abatido vai depois dos km (campo 10).
+     */
+    private fun gpsFields(t: ShiftTrip): List<Any> {
+        val gps = t.gpsPickupKm != 0.0 || t.gpsTripKm != 0.0 || t.boarded
+        if (!gps && t.fixedExtra <= 0.0) return emptyList()
+        val km = listOf<Any>(t.gpsPickupKm, t.gpsTripKm, if (t.boarded) "1" else "")
+        return if (t.fixedExtra > 0.0) km + String.format(java.util.Locale.ROOT, "%.2f", t.fixedExtra) else km
+    }
 
     private fun clean(v: String?) = v?.replace('\t', ' ')?.replace('\n', ' ') ?: ""
 }

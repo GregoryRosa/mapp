@@ -1,16 +1,18 @@
 package br.com.mapp.core
 
 import br.com.mapp.core.goal.AdvanceBook
-import br.com.mapp.core.goal.AdvanceDay
-import br.com.mapp.core.goal.DayRange
 import br.com.mapp.core.goal.Diversion
 import br.com.mapp.core.goal.GoalAdvance
 import br.com.mapp.core.goal.GoalDayState
 import br.com.mapp.core.model.Platform
-import br.com.mapp.core.repo.EntryKind
-import br.com.mapp.core.repo.FinanceEntry
+import br.com.mapp.core.model.KmBase
+import br.com.mapp.core.shift.FixedPlan
 import br.com.mapp.core.shift.Shift
+import br.com.mapp.core.shift.ShiftCodec
+import br.com.mapp.core.shift.ShiftMath
 import br.com.mapp.core.shift.ShiftTrip
+import java.time.LocalDate
+import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -93,60 +95,96 @@ class GoalAdvanceTest {
         assertEquals(GoalDayState(day, true, true), book.stateOf(day))
         // Dia de trabalho seguinte: começa sem meta batida.
         assertEquals(GoalDayState(day + 1), book.stateOf(day + 1))
-        // Corrida adiantada depois da meia-noite com a jornada aberta fica no dia da jornada:
-        // não é usada no próprio dia, só a partir do seguinte.
-        val list = listOf(d(50.0, onDay = day))
-        assertEquals(AdvanceDay(0.0, 0.0, 50.0), GoalAdvance.day(list, day, mapOf(day to 120.0)))
-        assertEquals(50.0, GoalAdvance.day(list, day + 1, mapOf(day + 1 to 120.0)).used, 1e-9)
-    }
-
-    @Test fun adiantamento_paga_os_custos_do_dia_seguinte() {
-        val list = listOf(d(60.0, at = 1), d(40.0, at = 2)) // 100 adiantados no dia
-        val next = GoalAdvance.day(list, day + 1, mapOf(day to 150.0, day + 1 to 70.0))
-        assertEquals(100.0, next.available, 1e-9)
-        assertEquals(70.0, next.used, 1e-9)
-        assertEquals(30.0, next.left, 1e-9)
-        // Lucro do dia seguinte: os 70 de custo saíram do adiantamento.
-        assertEquals(250.0, GoalAdvance.net(180.0, next), 1e-9)
-    }
-
-    @Test fun adiantamento_acaba_no_meio_do_dia() {
-        val list = listOf(d(100.0))
-        val next = GoalAdvance.day(list, day + 1, mapOf(day + 1 to 160.0))
-        assertEquals(100.0, next.used, 1e-9)
-        assertEquals(0.0, next.left, 1e-9)
-        // Os 60 que passaram do adiantamento saem do lucro: líquido real 40 → 140.
-        assertEquals(140.0, GoalAdvance.net(40.0, next), 1e-9)
-        // O que sobrou de um dia passa para o outro.
-        val two = GoalAdvance.day(list, day + 2, mapOf(day + 1 to 60.0, day + 2 to 70.0))
-        assertEquals(40.0, two.available, 1e-9)
-        assertEquals(40.0, two.used, 1e-9)
-    }
-
-    @Test fun dia_com_adiantamento_tira_do_lucro() {
-        val today = GoalAdvance.day(listOf(d(45.0)), day, emptyMap())
-        assertEquals(45.0, today.diverted, 1e-9)
-        assertEquals(210.0, GoalAdvance.net(255.0, today), 1e-9)
-        assertTrue(GoalAdvance.day(emptyList(), day, mapOf(day to 50.0)).isEmpty)
-        assertFalse(today.isEmpty)
-    }
-
-    @Test fun corrida_que_saiu_da_jornada_leva_o_adiantamento() {
-        val trip = ShiftTrip(1_000L, Platform.UBER, "UberX", 30.0, 1.0, 5.0, finished = true)
-        val shift = Shift(startedAt = 0L, trips = listOf(trip))
-        val kept = Diversion(1_000L, "UBER", day, 24.0)
-        val gone = Diversion(2_000L, "UBER", day, 18.0)
-        val otherApp = Diversion(1_000L, "NINETY_NINE", day, 10.0)
-        assertEquals(listOf(kept), GoalAdvance.alive(listOf(kept, gone, otherApp), listOf(shift)))
-        // Em andamento não conta.
-        val open = shift.copy(trips = listOf(trip.copy(finished = false)))
-        assertTrue(GoalAdvance.alive(listOf(kept), listOf(open)).isEmpty())
     }
 
     @Test fun o_que_a_corrida_deixa_tira_os_fixos() {
         assertEquals(40.0, GoalAdvance.share(50.0, 0.2), 1e-9)
         assertEquals(50.0, GoalAdvance.share(50.0, 0.0), 1e-9)
         assertEquals(0.0, GoalAdvance.share(50.0, 1.5), 1e-9)
+    }
+
+    @Test fun abate_ate_o_que_falta_pagar_no_mes() {
+        assertEquals(30.0, GoalAdvance.toFixed(30.0, 500.0), 1e-9)
+        // Falta pouco: abate só o que falta; o resto da corrida soma no dia.
+        assertEquals(12.0, GoalAdvance.toFixed(30.0, 12.0), 1e-9)
+        // Fixos do mês já pagos (ou sem custo fixo): nada a abater.
+        assertEquals(0.0, GoalAdvance.toFixed(30.0, 0.0), 1e-9)
+        assertEquals(0.0, GoalAdvance.toFixed(30.0, -5.0), 1e-9)
+    }
+
+    // ------------------------------------------------------------------ abatimento no custo fixo
+
+    private val zone = ZoneOffset.UTC
+    private val oneDay = 86_400_000L
+    private fun ms(date: LocalDate, hour: Int = 10) = date.toEpochDay() * oneDay + hour * 3_600_000L
+
+    private fun ride(at: Long, price: Double, extra: Double = 0.0) =
+        ShiftTrip(at, Platform.UBER, "UberX", price, 1.0, 5.0, finished = true, fixedExtra = extra)
+
+    @Test fun corrida_acima_da_meta_conta_como_custo_fixo_pago() {
+        val s = Shift(startedAt = 0, gpsKm = 10.0, fixedShare = 0.1, trips = listOf(ride(1, 100.0), ride(2, 50.0, extra = 45.0)))
+        // Fixos: 10% de 150 + 45 abatidos.
+        assertEquals(60.0, ShiftMath.fixedCostOf(s), 1e-9)
+        assertEquals(45.0, s.fixedExtra, 1e-9)
+        // Lucro do dia: o bruto continua inteiro, o abatido sai como custo fixo.
+        val sum = ShiftMath.summary(s, 0.5, 0)
+        assertEquals(150.0, sum.revenue, 1e-9)
+        assertEquals(150.0 - 5.0 - 60.0, sum.profit, 1e-9)
+        // Corrida em andamento não abate nada.
+        val open = s.copy(trips = listOf(ride(1, 100.0), ride(2, 50.0, extra = 45.0).copy(finished = false)))
+        assertEquals(10.0, ShiftMath.fixedCostOf(open), 1e-9)
+    }
+
+    @Test fun abatido_baixa_a_porcentagem_so_a_partir_do_dia_seguinte() {
+        val base = KmBase(kmPerDay = 100.0, daysPerMonth = 30.0, auto = false, grossPerDay = 300.0)
+        val d1 = LocalDate.of(2026, 12, 1)
+        val d2 = d1.plusDays(1)
+        val sem = Shift(startedAt = ms(d1), fixedShare = 0.2, endedAt = ms(d1, 20), trips = listOf(ride(ms(d1, 11), 300.0)))
+        val com = sem.copy(trips = sem.trips + ride(ms(d1, 12), 100.0, extra = 80.0))
+        // No próprio dia a % não muda: o abatido só aparece em extraToday e no teto.
+        val hoje = FixedPlan.today(1_800.0, base, listOf(com), null, ms(d1, 21), zone)
+        assertEquals(80.0, hoje.extraToday, 1e-9)
+        assertEquals(0.0, hoje.paid, 1e-9)
+        assertEquals(1_800.0 - 0.2 * 400.0 - 80.0, hoje.leftNow(0.2), 1e-9)
+        // Dia seguinte: entra em "já pago" e a % cai.
+        val semAbater = FixedPlan.today(1_800.0, base, listOf(sem.copy(trips = sem.trips + ride(ms(d1, 12), 100.0))), null, ms(d2), zone)
+        val abatendo = FixedPlan.today(1_800.0, base, listOf(com), null, ms(d2), zone)
+        assertEquals(80.0, abatendo.paid - semAbater.paid, 1e-9)
+        assertEquals(80.0, abatendo.extraBefore, 1e-9)
+        assertTrue(abatendo.share < semAbater.share)
+    }
+
+    @Test fun mes_fechado_bate_com_o_total_contando_o_abatido() {
+        val d1 = LocalDate.of(2026, 11, 29)
+        val d2 = d1.plusDays(1)
+        val a = Shift(startedAt = ms(d1), fixedShare = 0.2, endedAt = ms(d1, 20), trips = listOf(ride(ms(d1, 11), 500.0)))
+        val b = Shift(startedAt = ms(d2), fixedShare = 0.2, endedAt = ms(d2, 20),
+            trips = listOf(ride(ms(d2, 11), 400.0), ride(ms(d2, 12), 60.0, extra = 50.0)))
+        val closed = FixedPlan.settle(listOf(a, b), 300.0, java.time.YearMonth.of(2026, 11), zone)
+        assertEquals(300.0, closed.sumOf { ShiftMath.fixedCostOf(it) }, 1e-6)
+    }
+
+    @Test fun abatido_gravado_na_corrida() {
+        val s = Shift(startedAt = 0, trips = listOf(ride(5, 40.0, extra = 33.5), ride(6, 20.0)))
+        val back = ShiftCodec.decode(ShiftCodec.encode(s))!!
+        assertEquals(33.5, back.trips[0].fixedExtra, 1e-9)
+        assertEquals(0.0, back.trips[1].fixedExtra, 1e-9)
+        // Corrida sem abatido nem GPS continua com 7 campos (como antes).
+        assertEquals(7, ShiftCodec.encode(s).lines().last().split("\t").size)
+        // Marcar na jornada: só a corrida certa.
+        val marked = Shift(startedAt = 0, trips = listOf(ride(5, 40.0), ride(6, 20.0))).withFixedExtra(6, Platform.UBER, 18.0)
+        assertEquals(listOf(0.0, 18.0), marked.trips.map { it.fixedExtra })
+    }
+
+    @Test fun saldo_antigo_vira_abatimento_do_mes_ate_o_que_falta() {
+        val list = listOf(
+            d(40.0, onDay = day - 10, at = 1), // mês anterior (já fechado): fica de fora
+            d(30.0, onDay = day, at = 3),
+            d(25.0, onDay = day + 1, at = 4),
+            d(20.0, onDay = day + 2, at = 5),
+        )
+        val out = GoalAdvance.fromLegacy(list, from = day - 2, to = day + 5, cap = 50.0)
+        assertEquals(listOf(3L to 30.0, 4L to 20.0), out.map { it.rideAt to it.amount })
     }
 
     @Test fun grava_e_le_de_volta() {
@@ -159,28 +197,5 @@ class GoalAdvanceTest {
         assertEquals(AdvanceBook(), AdvanceBook.decode("lixo"))
         // Linha estragada é ignorada, o resto fica.
         assertEquals(1, AdvanceBook.decode("v1\nd|1|UBER|5|10.00\nd|x|UBER|5|1").diversions.size)
-    }
-
-    @Test fun mesma_corrida_nao_repete_e_antigas_saem() {
-        var book = GoalAdvance.add(AdvanceBook(), d(10.0, at = 5), day)
-        book = GoalAdvance.add(book, d(12.0, at = 5), day)
-        assertEquals(listOf(d(12.0, at = 5)), book.diversions)
-        book = GoalAdvance.add(book, d(8.0, onDay = day + 70, at = 9), day + 70)
-        assertEquals(listOf(d(8.0, onDay = day + 70, at = 9)), book.diversions)
-    }
-
-    @Test fun dias_anteriores_desde_o_primeiro_adiantamento() {
-        val book = AdvanceBook(diversions = listOf(d(10.0, onDay = day - 3)))
-        assertEquals(listOf(day - 3, day - 2, day - 1), GoalAdvance.daysBefore(book, day))
-        assertTrue(GoalAdvance.daysBefore(AdvanceBook(), day).isEmpty())
-    }
-
-    @Test fun custos_dos_dias_passados_somam_gastos_lancados() {
-        val oneDay = 86_400_000L
-        val ranges = listOf(DayRange(1, 0, oneDay - 1), DayRange(2, oneDay, 2 * oneDay - 1))
-        val entries = listOf(FinanceEntry(kind = EntryKind.EXPENSE, category = "Lavagem", amount = 35.0, atMillis = oneDay + 10))
-        val costs = GoalAdvance.pastCosts(ranges, emptyList(), emptyList(), entries, 0.5, 3 * oneDay)
-        assertEquals(0.0, costs.getValue(1), 1e-9)
-        assertEquals(35.0, costs.getValue(2), 1e-9)
     }
 }

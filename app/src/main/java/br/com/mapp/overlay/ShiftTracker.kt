@@ -164,6 +164,21 @@ object ShiftTracker {
     /** Corrida em andamento terminou (entra no lucro). */
     fun finishPending(ctx: Context, platform: Platform? = null) = update(ctx) { it?.finishPending(platform) }
 
+    /**
+     * Meta do dia batida: a corrida ([atMillis] + [platform]) mandou [amount] para o custo fixo do mês
+     * (`ShiftTrip.fixedExtra`). Na jornada aberta ou, se ela já foi encerrada, no histórico.
+     */
+    @Synchronized
+    fun setFixedExtra(ctx: Context, atMillis: Long, platform: Platform, amount: Double) {
+        load(ctx)
+        val open = _current.value
+        if (open != null && open.trips.any { it.atMillis == atMillis && it.platform == platform }) {
+            update(ctx) { it?.withFixedExtra(atMillis, platform, amount) }
+        } else {
+            updateHistory(ctx) { list -> list.map { it.withFixedExtra(atMillis, platform, amount) } }
+        }
+    }
+
     /** Corrida em andamento foi cancelada (sai da jornada). */
     fun cancelPending(ctx: Context, platform: Platform? = null) = update(ctx) { it?.cancelPending(platform) }
 

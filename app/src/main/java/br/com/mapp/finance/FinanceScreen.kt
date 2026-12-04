@@ -77,8 +77,6 @@ import br.com.mapp.core.model.Platform
 import br.com.mapp.core.repo.EntryKind
 import br.com.mapp.core.repo.FinanceEntry
 import br.com.mapp.core.earnings.UberExtra
-import br.com.mapp.core.goal.AdvanceDay
-import br.com.mapp.core.goal.GoalAdvance
 import br.com.mapp.core.goal.GoalForecast
 import br.com.mapp.core.goal.GoalPace
 import br.com.mapp.core.goal.GoalPlan
@@ -176,8 +174,6 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
 
     // Mesma conta da tela inicial e do histórico: jornadas + corridas aceitas fora de jornada + lançamentos.
     val dayTotals = rememberPeriodTotals(day, now)
-    // Meta batida: o lucro das corridas seguintes vai para as despesas dos próximos dias (GoalAdvance).
-    val dayAdvance = rememberAdvanceDay(date, dayTotals)
     val weekTotals = rememberPeriodTotals(week, now)
     val monthTotals = rememberPeriodTotals(month, now)
     // Lucro do dia de trabalho de hoje (mesmo com outro dia escolhido no calendário): base do ritmo.
@@ -221,8 +217,8 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
                     subtitle = null,
                     totals = dayTotals,
                     // Com meta mensal, a parte dela no dia (igual à semana); sem ela, a meta do dia.
-                    goal = ReportMath.goalProgress(GoalAdvance.net(dayTotals.net, dayAdvance), GoalPlan.dayGoal(goals, date)),
-                    advance = dayAdvance,
+                    goal = ReportMath.goalProgress(dayTotals.net, GoalPlan.dayGoal(goals, date)),
+                    goalExtraLine = true,
                     goalHint = true,
                     titleActions = {
                         IconButton(onClick = { showPicker = true }) {
@@ -460,12 +456,13 @@ private fun PeriodCard(
     noGoalText: String = "Sem meta definida (toque na bandeira).",
     titleActions: @Composable RowScope.() -> Unit = {},
     footer: @Composable () -> Unit = {},
-    advance: AdvanceDay? = null,
+    /** Dia: mostra o lucro acima da meta que abateu o custo fixo do mês (`GoalAdvance`). */
+    goalExtraLine: Boolean = false,
 ) {
     var net by rememberSaveable { mutableStateOf(false) }
     val t = totals
-    // Lucro do dia com o adiantamento (meta batida): o adiantado sai, o que pagou custos entra.
-    val netValue = GoalAdvance.net(t.net, advance)
+    // Meta batida: o lucro das corridas seguintes já está no custo fixo (abate o do mês).
+    val netValue = t.net
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -520,7 +517,13 @@ private fun PeriodCard(
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
-            if (advance != null && !advance.isEmpty) AdvanceLines(advance)
+            if (goalExtraLine && t.goalExtra >= 0.005) {
+                Text(
+                    "🛡️ Meta batida: ${Format.brl(t.goalExtra)} do lucro acima da meta abatidos do custo fixo do mês " +
+                        "(a % dos fixos cai a partir de amanhã)",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
             if (goal != null) {
                 LinearProgressIndicator(progress = { goal.fraction.toFloat() }, modifier = Modifier.fillMaxWidth())
                 Text(
@@ -538,26 +541,6 @@ private fun PeriodCard(
             footer()
         }
     }
-}
-
-/**
- * Adiantamento para as despesas no dia (meta batida): quanto das corridas foi adiantado, quanto dos
- * custos do dia ele pagou e o saldo que fica para os próximos dias.
- */
-@Composable
-private fun AdvanceLines(a: AdvanceDay) {
-    val style = MaterialTheme.typography.bodySmall
-    if (a.diverted >= 0.01) {
-        Text("🛡️ Meta batida: ${Format.brl(a.diverted)} das corridas adiantados para as despesas dos próximos dias", style = style)
-    }
-    if (a.available >= 0.01) {
-        Text("💳 Custos do dia pagos pelo adiantamento: ${Format.brl(a.used)} de ${Format.brl(a.available)}", style = style)
-    }
-    Text(
-        "Líquido = bruto − custos − adiantado + pago pelo adiantamento · saldo para os próximos dias ${Format.brl(a.left)}",
-        style = style,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
 }
 
 /** Calendário para escolher o dia da seção "Hoje" (até hoje). */
@@ -868,8 +851,12 @@ private fun GoalsDialog(
     )
 }
 
-/** " + fixos R$ 45,00 (25,0% do valor das corridas)" — vazio sem custos fixos no período. */
+/**
+ * " + fixos R$ 45,00 (25,0% do valor das corridas) + R$ 30,00 do lucro acima da meta" — vazio sem custos
+ * fixos no período. O lucro acima da meta que abateu o custo fixo do mês vem à parte (`GoalAdvance`).
+ */
 internal fun fixedCostText(t: PeriodTotals): String {
-    val share = t.fixedShare ?: return ""
-    return " + fixos ${Format.brl(t.fixedCost)} (${Format.share(share)} do valor das corridas)"
+    val byShare = t.fixedShare?.let { " + fixos ${Format.brl(t.fixedCost - t.goalExtra)} (${Format.share(it)} do valor das corridas)" } ?: ""
+    val extra = if (t.goalExtra >= 0.005) " + ${Format.brl(t.goalExtra)} do lucro acima da meta (abatidos dos fixos do mês)" else ""
+    return byShare + extra
 }
