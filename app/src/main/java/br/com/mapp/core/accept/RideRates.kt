@@ -330,11 +330,14 @@ object RideRates {
      */
     fun isExclusive(rawText: String): Boolean {
         if (rawText.isEmpty()) return false
-        val t = normalize(rawText).replace('1', 'l').replace('|', 'l').replace('0', 'o')
+        val t = Normalizer.normalize(rawText.lowercase(), Normalizer.Form.NFD)
+            .replace(ACCENTS, "")
+            .replace('1', 'l').replace('|', 'l').replace('0', 'o')
         return EXCLUSIVE.containsMatchIn(t)
     }
 
     private val EXCLUSIVE = Regex("exc[li]us[il]v[eoa]")
+    private val ACCENTS = Regex("\\p{M}+")
 
     /**
      * Taxa de aceitação. [pending] diz se a oferta de horário `at` (sem marca) ainda pode virar corrida;
