@@ -47,6 +47,16 @@ data class BubbleStyle(
     val arrowColor: Int? = null,
     val lines: BubbleLines = BubbleLines.DEFAULT,
     val showTexts: Boolean = true,
+    /**
+     * Anel mais de fora: **meta de custo fixo do dia** (`core/goal/FixedDayGoal`). [fixedRing] = mostrar;
+     * [fixedStart]/[fixedEnd] = gradiente; [fixedSpinSeconds] = giro quando completo (0 = parado);
+     * [fixedSound] = som quando completo.
+     */
+    val fixedRing: Boolean = true,
+    val fixedStart: Int = AMBER,
+    val fixedEnd: Int = CORAL,
+    val fixedSpinSeconds: Int = DEFAULT_SPIN_S,
+    val fixedSound: GoalSound = DEFAULT_FIXED_SOUND,
 ) {
     /**
      * Cores do gradiente do anel da meta, em volta do círculo (a partir do topo). Com as cores
@@ -55,6 +65,9 @@ data class BubbleStyle(
     fun goalColors(): IntArray =
         if (goalStart == TEAL && goalEnd == LILAC) intArrayOf(TEAL, LILAC, PURPLE, LILAC, TEAL)
         else intArrayOf(goalStart, goalEnd, goalStart)
+
+    /** Cores do anel do custo fixo em volta do círculo (a partir do topo). */
+    fun fixedColors(): IntArray = intArrayOf(fixedStart, fixedEnd, fixedStart)
 
     fun encode(): String = listOf(
         "v1",
@@ -75,6 +88,11 @@ data class BubbleStyle(
         "arrow=$arrowSize",
         "lines=" + lines.encode(),
         "texts=" + if (showTexts) "on" else "off",
+        "fr=" + if (fixedRing) "on" else "off",
+        "f1=" + hex(fixedStart),
+        "f2=" + hex(fixedEnd),
+        "fspin=$fixedSpinSeconds",
+        "fsound=" + fixedSound.id,
     ).plus(listOfNotNull(arrowColor?.let { "ac=" + hex(it) })).joinToString(";")
 
     companion object {
@@ -86,6 +104,10 @@ data class BubbleStyle(
         /** Verde-água escuro do fundo original. */
         val DEFAULT_BACKGROUND: Int = 0xFF16404A.toInt()
         const val DEFAULT_SPIN_S = 12
+        /** Anel do custo fixo: âmbar → coral (bem diferente do verde-água/lilás da meta de lucro). */
+        val AMBER: Int = 0xFFFFC400.toInt()
+        val CORAL: Int = 0xFFFF6E40.toInt()
+        val DEFAULT_FIXED_SOUND: GoalSound = GoalSound.CHIME
 
         /** Lê o que [encode] gravou; o que faltar ou estiver errado fica no padrão. */
         fun decode(text: String?): BubbleStyle {
@@ -117,6 +139,11 @@ data class BubbleStyle(
                 arrowColor = map["ac"]?.let(::parseHex),
                 lines = BubbleLines.decode(map["lines"]) ?: BubbleLines.legacy(map["value"] == "net"),
                 showTexts = map["texts"] != "off",
+                fixedRing = map["fr"] != "off",
+                fixedStart = color("f1", d.fixedStart),
+                fixedEnd = color("f2", d.fixedEnd),
+                fixedSpinSeconds = map["fspin"]?.toIntOrNull()?.takeIf { it in SpinSpeed.STEPS } ?: d.fixedSpinSeconds,
+                fixedSound = map["fsound"]?.let { id -> GoalSound.entries.firstOrNull { it.id == id } } ?: d.fixedSound,
             )
         }
 

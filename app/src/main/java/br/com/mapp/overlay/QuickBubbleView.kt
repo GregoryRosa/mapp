@@ -41,6 +41,7 @@ import br.com.mapp.core.bubble.BubbleTexts
 import br.com.mapp.core.bubble.BubbleTone
 import br.com.mapp.core.bubble.BubbleValues
 import br.com.mapp.core.goal.DayGoal
+import br.com.mapp.core.goal.FixedDayGoal
 import br.com.mapp.core.model.ZoneType
 import br.com.mapp.core.shift.ManualRide
 import br.com.mapp.core.shift.Shift
@@ -166,6 +167,10 @@ class QuickBubbleView(
         val rides: Int = 0,
         val perKm: Double? = null,
         val perHour: Double? = null,
+        /** Custo fixo que o dia já descontou (% das corridas + lucro acima da meta): enche o anel do fixo. */
+        val fixedPaid: Double = 0.0,
+        /** Meta de custo fixo do dia (`FixedToday.dayGoal`); null = sem custo fixo a pagar (sem anel). */
+        val fixedGoal: Double? = null,
     )
 
     private var day: DayInfo? = null
@@ -282,8 +287,10 @@ class QuickBubbleView(
     // ------------------------------------------------------------------ painel: ajustes do próprio botão
 
     /** Prévias no topo do painel: sem corrida com a meta enchendo; em corrida com a meta batida (girando). */
-    private val previewIdle = LogoBubble(context, ringBg = RING_BG).apply { setGoal(PREVIEW_GOAL, false) }
-    private val previewRide = LogoBubble(context, ringBg = RING_BG).apply { thickRing = true; riding = true; setGoal(1f, true) }
+    private val previewIdle = LogoBubble(context, ringBg = RING_BG).apply { setGoal(PREVIEW_GOAL, false); setFixed(PREVIEW_FIXED, false) }
+    private val previewRide = LogoBubble(context, ringBg = RING_BG).apply {
+        thickRing = true; riding = true; setGoal(1f, true); setFixed(1f, true)
+    }
 
     /** Barra ligada a um campo do estilo: [read] = posição salva na barra. */
     private class Bound(val view: StyleBarView, val read: (BubbleStyle) -> Double)
@@ -312,6 +319,15 @@ class QuickBubbleView(
     private val spinBar = bar(StyleBarView.Kind.SPEED, { SpinSpeed.fractionOf(it.spinSeconds) }, steps = SpinSpeed.STEPS.size) { s, f ->
         s.copy(spinSeconds = SpinSpeed.secondsAt(f))
     }
+    private val fixedStartBar = bar(StyleBarView.Kind.COLOR, { ColorBar.fractionOf(it.fixedStart) }) { s, f ->
+        s.copy(fixedStart = ColorBar.colorAt(f))
+    }
+    private val fixedEndBar = bar(StyleBarView.Kind.COLOR, { ColorBar.fractionOf(it.fixedEnd) }) { s, f ->
+        s.copy(fixedEnd = ColorBar.colorAt(f))
+    }
+    private val fixedSpinBar = bar(
+        StyleBarView.Kind.SPEED, { SpinSpeed.fractionOf(it.fixedSpinSeconds) }, steps = SpinSpeed.STEPS.size,
+    ) { s, f -> s.copy(fixedSpinSeconds = SpinSpeed.secondsAt(f)) }
     private val iconSizeBar = bar(
         StyleBarView.Kind.SPEED, { BubbleSize.fractionOf(BubbleSize.ICON_STEPS, it.iconSize) }, steps = BubbleSize.ICON_STEPS.size,
     ) { s, f -> s.copy(iconSize = BubbleSize.percentAt(BubbleSize.ICON_STEPS, f)) }
@@ -330,9 +346,10 @@ class QuickBubbleView(
     }
     private val bars = listOf(
         backgroundBar, logoStartBar, logoEndBar, arrowColorBar, idleBar, rideBar, goalStartBar, goalEndBar, spinBar,
-        iconSizeBar, textSizeBar, pinSizeBar, arrowSizeBar,
+        fixedStartBar, fixedEndBar, fixedSpinBar, iconSizeBar, textSizeBar, pinSizeBar, arrowSizeBar,
     )
     private val spinLabel = text(12f, color = WHITE)
+    private val fixedSpinLabel = text(12f, color = WHITE)
     private val iconSizeLabel = text(12f, color = WHITE)
     private val textSizeLabel = text(12f, color = WHITE)
     private val pinSizeLabel = text(12f, color = WHITE)
@@ -351,6 +368,20 @@ class QuickBubbleView(
             commitStyle(style.copy(sparkLevel = level))
             celebrateRideStart()
         }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f) }
+    }
+
+    /** Som quando o custo fixo do dia fica pago; tocar escolhe e já toca para ouvir. */
+    private val fixedSoundChips = GoalSound.entries.associateWith { sound ->
+        button(sound.label) {
+            commitStyle(style.copy(fixedSound = sound))
+            playGoal(sound)
+        }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f) }
+    }
+
+    /** Anel do custo fixo do dia: mostrar (true) ou esconder (false). */
+    private val fixedChips = listOf(true to "Mostrar", false to "Esconder").associate { (on, label) ->
+        on to button(label) { commitStyle(style.copy(fixedRing = on)) }
+            .apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f) }
     }
 
     /** Números em volta do "M": mostrar (true) ou esconder (false). */
@@ -464,7 +495,7 @@ class QuickBubbleView(
     private val previewRow = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER
-        listOf(previewIdle to "Sem corrida · meta 60%", previewRide to "Em corrida · meta batida").forEachIndexed { i, (view, caption) ->
+        listOf(previewIdle to "Sem corrida · meta 60% · fixo 35%", previewRide to "Em corrida · metas completas").forEachIndexed { i, (view, caption) ->
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
@@ -487,6 +518,40 @@ class QuickBubbleView(
             }, fullWidth(6))
         }
         addView(button("▶ Testar som") { playGoal(style.goalSound) }, fullWidth(6))
+    }
+
+    /** Anel mais de fora: custo fixo do dia (mostrar, cores, giro e som quando completa). */
+    private val fixedBox = section("ANEL MAIS DE FORA · CUSTO FIXO DO DIA").apply {
+        addView(text(11f, color = SECONDARY).apply {
+            text = "Enche com o custo fixo que o dia já descontou (% das corridas + lucro acima da meta). " +
+                "Meta de hoje = o que falta pagar no mês ÷ dias rodados que faltam."
+        }, fullWidth(2))
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            listOf(true, false).forEachIndexed { i, on ->
+                addView(
+                    fixedChips.getValue(on),
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (i > 0) marginStart = dp(4) },
+                )
+            }
+        }, fullWidth(6))
+        labeled("Começo", fixedStartBar)
+        labeled("Fim", fixedEndBar)
+        addView(fixedSpinLabel, fullWidth(10))
+        addView(fixedSpinBar.view, fullWidth(2))
+        addView(text(12f, color = WHITE).apply { text = "Som quando o fixo do dia fica pago" }, fullWidth(10))
+        GoalSound.entries.chunked(3).forEach { rowSounds ->
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                rowSounds.forEachIndexed { i, sound ->
+                    addView(
+                        fixedSoundChips.getValue(sound),
+                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (i > 0) marginStart = dp(4) },
+                    )
+                }
+            }, fullWidth(4))
+        }
+        addView(button("▶ Testar som") { playGoal(style.fixedSound) }, fullWidth(6))
     }
 
     private val rideBox = section("AO INICIAR A CORRIDA").apply {
@@ -556,12 +621,13 @@ class QuickBubbleView(
             labeled("Em corrida", rideBar)
             addView(text(11f, color = SECONDARY).apply { text = "Leitor desligado continua cinza com \"!\"" }, fullWidth(4))
         }, fullWidth(8))
-        addView(section("ANEL DE FORA · META DO DIA").apply {
+        addView(section("ANEL DE FORA · META DE LUCRO DO DIA").apply {
             labeled("Começo", goalStartBar)
             labeled("Fim", goalEndBar)
             addView(spinLabel, fullWidth(10))
             addView(spinBar.view, fullWidth(2))
         }, fullWidth(8))
+        addView(fixedBox, fullWidth(8))
         addView(rideBox, fullWidth(8))
         addView(soundBox, fullWidth(8))
         addView(row(resetButton, button("Fechar") { closePanel() }, labelWeight = false), fullWidth(8))
@@ -1042,6 +1108,11 @@ class QuickBubbleView(
         paintBubble()
         applySize(s)
         spinLabel.text = "Giro com a meta batida: " + SpinSpeed.label(s.spinSeconds)
+        fixedSpinLabel.text = "Giro com o fixo do dia pago: " + SpinSpeed.label(s.fixedSpinSeconds)
+        previewIdle.setFixed(if (s.fixedRing) PREVIEW_FIXED else null, false)
+        previewRide.setFixed(if (s.fixedRing) 1f else null, true)
+        fixedSoundChips.forEach { (sound, chip) -> paintChip(chip, sound == s.fixedSound) }
+        fixedChips.forEach { (on, chip) -> paintChip(chip, on == s.fixedRing) }
         iconSizeLabel.text = "Tamanho do ícone: " + BubbleSize.label(s.iconSize)
         textSizeLabel.text = "Tamanho do texto: " + BubbleSize.label(s.textSize)
         pinSizeLabel.text = "Tamanho do pin de chegada: " + BubbleSize.label(s.pinSize)
@@ -1352,8 +1423,12 @@ class QuickBubbleView(
         val fraction = d?.let { DayGoal.fraction(it.net, it.goal) }
         val reached = d != null && DayGoal.reached(d.net, d.goal)
         bubble.setGoal(fraction?.toFloat(), reached)
+        // Anel mais de fora: custo fixo do dia (escondido nos ajustes = sem anel).
+        val fixedFraction = d?.takeIf { shown.fixedRing }?.let { FixedDayGoal.fraction(it.fixedPaid, it.fixedGoal) }
+        bubble.setFixed(fixedFraction?.toFloat(), d != null && FixedDayGoal.reached(d.fixedPaid, d.fixedGoal))
         bubble.contentDescription = "MApp – toque abre o menu, segure 3 segundos para desligar" +
-            (fraction?.let { " · meta do dia ${(it * 100).toInt()}%" } ?: "")
+            (fraction?.let { " · meta do dia ${(it * 100).toInt()}%" } ?: "") +
+            (fixedFraction?.let { " · custo fixo do dia ${(it * 100).toInt()}%" } ?: "")
         // Textos em volta do botão (linhas escolhidas no painel ⚙): escondidos = só o botão (o anel da
         // meta continua). Sem números do dia ainda, só as taxas da Uber aparecem.
         val hasDay = d != null && d.hasData
@@ -1573,6 +1648,7 @@ class QuickBubbleView(
         private const val ARC_DEG = 180.0
         private const val PIN_ARC_DEG = 100.0
         private const val PREVIEW_GOAL = 0.6f
+        private const val PREVIEW_FIXED = 0.35f
 
         private val WHITE = 0xFFFFFFFF.toInt()
         private val SECONDARY = 0xFFBDBDBD.toInt()
@@ -1872,6 +1948,10 @@ private class OutlineLabel(context: Context, sizePx: Float, outlinePx: Float) : 
  * **Meta do dia** ([setGoal]): com meta definida, um segundo anel fica **por fora** do círculo (o
  * círculo encolhe um pouco para ele caber). Ele enche com o gradiente do MApp a partir do topo, no
  * sentido horário, parado. Em 100% fecha o círculo e passa a **pulsar e girar** devagar no sentido horário.
+ *
+ * **Custo fixo do dia** ([setFixed]): mais um anel, o **mais de fora**, no mesmo estilo e com as cores,
+ * o giro e o som próprios ([BubbleStyle.fixedStart]/[BubbleStyle.fixedEnd]/[BubbleStyle.fixedSpinSeconds]).
+ * Com os dois anéis eles ficam um pouco mais finos.
  */
 private class LogoBubble(context: Context, private val ringBg: Int) : View(context) {
     var statusColor: Int = 0xFF00E64D.toInt()
@@ -1900,6 +1980,9 @@ private class LogoBubble(context: Context, private val ringBg: Int) : View(conte
     /** Fração 0..1 da meta (null = sem meta). */
     private var goal: Float? = null
     private var reached = false
+    /** Fração 0..1 do custo fixo do dia (null = sem anel). */
+    private var fixed: Float? = null
+    private var fixedReached = false
     private val animStart = System.currentTimeMillis()
     /** Redesenho contínuo só com a meta batida (pulso + giro) ou em corrida (seta andando); fora disso fica parado. */
     private val tick = object : Runnable {
@@ -1918,6 +2001,10 @@ private class LogoBubble(context: Context, private val ringBg: Int) : View(conte
         color = GOAL_TRACK
     }
     private val outer = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val fixedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
@@ -1961,7 +2048,16 @@ private class LogoBubble(context: Context, private val ringBg: Int) : View(conte
         invalidate()
     }
 
-    private fun animating(): Boolean = (reached || riding) && isAttachedToWindow
+    /** Custo fixo do dia: [fraction] 0..1 (null = sem anel), [isReached] = 100%. */
+    fun setFixed(fraction: Float?, isReached: Boolean) {
+        fixed = fraction
+        fixedReached = fraction != null && isReached
+        removeCallbacks(tick)
+        if (animating()) post(tick)
+        invalidate()
+    }
+
+    private fun animating(): Boolean = (reached || fixedReached || riding) && isAttachedToWindow
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
@@ -1984,10 +2080,13 @@ private class LogoBubble(context: Context, private val ringBg: Int) : View(conte
         canvas.translate(cx - side / 2, cy - side / 2)
         val c = side / 2
 
-        // Com meta, o círculo encolhe um pouco para o anel da meta caber por fora.
+        // Com meta, o círculo encolhe um pouco para o anel da meta (e o do custo fixo) caber por fora.
         val g = goal
-        val outerW = OUTER_W * u
-        val scale = if (g == null) 1f else 1f - (outerW + OUTER_GAP * u) / c
+        val f = fixed
+        val rings = (if (g != null) 1 else 0) + (if (f != null) 1 else 0)
+        val outerW = (if (rings == 2) OUTER_W_DOUBLE else OUTER_W) * u
+        val band = outerW + OUTER_GAP * u
+        val scale = 1f - rings * band / c
         val statusW = u * if (thickRing) 2.2f else 1.5f
 
         // Gradientes refeitos só quando o tamanho ou o aviso mudam (a meta batida redesenha ~25×/s).
@@ -2002,6 +2101,7 @@ private class LogoBubble(context: Context, private val ringBg: Int) : View(conte
                 if (warning) gray else style.logoStart, if (warning) gray else style.logoEnd, android.graphics.Shader.TileMode.CLAMP,
             )
             outer.shader = android.graphics.SweepGradient(c, c, style.goalColors(), null)
+            fixedPaint.shader = android.graphics.SweepGradient(c, c, style.fixedColors(), null)
         }
 
         canvas.save()
@@ -2013,32 +2113,42 @@ private class LogoBubble(context: Context, private val ringBg: Int) : View(conte
         drawLogo(canvas, u)
         canvas.restore()
 
-        if (g != null) {
-            val r = c - outerW / 2
-            arc.set(c - r, c - r, c + r, c + r)
-            if (!reached) {
-                // Enchendo: trilho escuro discreto + gradiente do topo no sentido horário, parado.
-                track.strokeWidth = outerW
-                canvas.drawCircle(c, c, r, track)
-                spin.setRotate(-90f, c, c) // começo do gradiente no topo, junto com o começo do arco
-                outer.shader?.setLocalMatrix(spin)
-                outer.strokeWidth = outerW
-                outer.alpha = 255
-                if (g > 0f) canvas.drawArc(arc, -90f, 360f * g, false, outer)
-            } else {
-                // Meta batida: anel inteiro pulsando e girando no sentido horário (giro dos ajustes; 0 = parado).
-                val now = System.currentTimeMillis() - animStart
-                val spinMs = style.spinSeconds * 1_000L
-                val turn = if (spinMs > 0) (now % spinMs) / spinMs.toFloat() else 0f
-                val beat = 0.5f + 0.5f * kotlin.math.cos(2 * Math.PI * (now % PULSE_MS) / PULSE_MS).toFloat()
-                spin.setRotate(-90f + 360f * turn, c, c)
-                outer.shader?.setLocalMatrix(spin)
-                outer.strokeWidth = outerW * (0.85f + 0.15f * beat)
-                outer.alpha = (150 + 105 * beat).toInt()
-                canvas.drawCircle(c, c, r, outer)
-            }
+        // Anel mais de fora = custo fixo do dia; por dentro dele (ou sozinho, por fora) = meta de lucro.
+        var r = c - outerW / 2
+        if (f != null) {
+            drawRing(canvas, c, r, outerW, f, fixedReached, fixedPaint, style.fixedSpinSeconds)
+            r -= band
         }
+        if (g != null) drawRing(canvas, c, r, outerW, g, reached, outer, style.spinSeconds)
         canvas.restore()
+    }
+
+    /**
+     * Um anel de meta de raio [r]: enchendo = trilho escuro + gradiente do topo no sentido horário,
+     * parado; completo ([done]) = anel inteiro pulsando e girando no sentido horário ([spinSeconds] por
+     * volta; 0 = parado).
+     */
+    private fun drawRing(canvas: Canvas, c: Float, r: Float, w: Float, fraction: Float, done: Boolean, paint: Paint, spinSeconds: Int) {
+        arc.set(c - r, c - r, c + r, c + r)
+        if (!done) {
+            track.strokeWidth = w
+            canvas.drawCircle(c, c, r, track)
+            spin.setRotate(-90f, c, c) // começo do gradiente no topo, junto com o começo do arco
+            paint.shader?.setLocalMatrix(spin)
+            paint.strokeWidth = w
+            paint.alpha = 255
+            if (fraction > 0f) canvas.drawArc(arc, -90f, 360f * fraction, false, paint)
+        } else {
+            val now = System.currentTimeMillis() - animStart
+            val spinMs = spinSeconds * 1_000L
+            val turn = if (spinMs > 0) (now % spinMs) / spinMs.toFloat() else 0f
+            val beat = 0.5f + 0.5f * kotlin.math.cos(2 * Math.PI * (now % PULSE_MS) / PULSE_MS).toFloat()
+            spin.setRotate(-90f + 360f * turn, c, c)
+            paint.shader?.setLocalMatrix(spin)
+            paint.strokeWidth = w * (0.85f + 0.15f * beat)
+            paint.alpha = (150 + 105 * beat).toInt()
+            canvas.drawCircle(c, c, r, paint)
+        }
     }
 
     private fun drawLogo(canvas: Canvas, u: Float) {
@@ -2215,6 +2325,8 @@ private class LogoBubble(context: Context, private val ringBg: Int) : View(conte
         const val FRAME_MS = 40L
         /** Anel da meta por fora (em 1/24 do ícone) e o espaço até o círculo. */
         const val OUTER_W = 1.6f
+        /** Com os dois anéis (meta e custo fixo), cada um um pouco mais fino. */
+        const val OUTER_W_DOUBLE = 1.3f
         const val OUTER_GAP = 0.4f
         /** Trilho da meta ainda não batida (escuro, discreto). */
         val GOAL_TRACK: Int = 0x66000000

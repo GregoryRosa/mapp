@@ -1,6 +1,7 @@
 package br.com.mapp.core
 
 import br.com.mapp.core.goal.DayGoal
+import br.com.mapp.core.goal.FixedDayGoal
 import br.com.mapp.core.goal.WeekGoals
 import br.com.mapp.core.repo.Goals
 import br.com.mapp.core.sound.CashSound
@@ -126,5 +127,16 @@ class DayGoalTest {
         assertEquals(emptyMap<Int, Double>(), WeekGoals.decode(""))
         // Lixo e dia fora de 1..7 são ignorados; o resto continua valendo.
         assertEquals(mapOf(2 to 300.0), WeekGoals.decode("x;9=100;2=300;5=0;=7"))
+    }
+
+    @Test fun anel_do_custo_fixo_do_dia() {
+        assertNull(FixedDayGoal.fraction(30.0, null))
+        assertEquals(0.6, FixedDayGoal.fraction(30.0, 50.0)!!, 1e-9)
+        assertEquals(1.0, FixedDayGoal.fraction(55.0, 50.0)!!, 1e-9)
+        // Comemora uma vez por dia, mesmo que a meta do fixo mude no meio do dia.
+        assertNull(FixedDayGoal.celebration(40.0, 50.0, "2026-12-04", null))
+        assertEquals("2026-12-04", FixedDayGoal.celebration(50.0, 50.0, "2026-12-04", null))
+        assertNull(FixedDayGoal.celebration(70.0, 60.0, "2026-12-04", "2026-12-04"))
+        assertEquals("2026-12-05", FixedDayGoal.celebration(70.0, 60.0, "2026-12-05", "2026-12-04"))
     }
 }

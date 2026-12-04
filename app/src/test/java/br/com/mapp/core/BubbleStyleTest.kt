@@ -35,6 +35,11 @@ class BubbleStyleTest {
             pinSize = 140,
             arrowSize = 130,
             arrowColor = 0xFFFF9100.toInt(),
+            fixedRing = false,
+            fixedStart = 0xFF00B0FF.toInt(),
+            fixedEnd = 0xFFFFFFFF.toInt(),
+            fixedSpinSeconds = 0,
+            fixedSound = GoalSound.OFF,
         )
         assertEquals(s, BubbleStyle.decode(s.encode()))
         assertEquals(BubbleStyle(), BubbleStyle.decode(BubbleStyle().encode()))
@@ -49,6 +54,27 @@ class BubbleStyleTest {
         assertEquals(0xFFFF0000.toInt(), s.logoStart)
         assertEquals(BubbleStyle.DEFAULT_SPIN_S, s.spinSeconds) // 7 não é um passo da barra
         assertEquals(GoalSound.DEFAULT, s.goalSound)
+    }
+
+    @Test fun anel_do_custo_fixo_vem_ligado_e_texto_antigo_nao_perde_nada() {
+        val d = BubbleStyle()
+        assertTrue(d.fixedRing)
+        assertEquals(BubbleStyle.AMBER, d.fixedStart)
+        assertEquals(BubbleStyle.CORAL, d.fixedEnd)
+        assertEquals(BubbleStyle.DEFAULT_SPIN_S, d.fixedSpinSeconds)
+        assertEquals(GoalSound.CHIME, d.fixedSound)
+        assertArrayEquals(intArrayOf(d.fixedStart, d.fixedEnd, d.fixedStart), d.fixedColors())
+        // Ajustes gravados antes do anel do fixo: o resto fica como estava e o anel vem no padrão.
+        val old = BubbleStyle.decode("v1;g1=FFFFD600;spin=3;sound=dingdong")
+        assertEquals(0xFFFFD600.toInt(), old.goalStart)
+        assertEquals(3, old.spinSeconds)
+        assertTrue(old.fixedRing)
+        assertEquals(GoalSound.CHIME, old.fixedSound)
+        // Giro fora dos passos e som desconhecido ficam no padrão do anel do fixo.
+        val bad = BubbleStyle.decode("v1;fspin=7;fsound=nada;fr=off")
+        assertEquals(BubbleStyle.DEFAULT_SPIN_S, bad.fixedSpinSeconds)
+        assertEquals(GoalSound.CHIME, bad.fixedSound)
+        assertTrue(!bad.fixedRing)
     }
 
     @Test fun padrao_e_o_visual_original() {

@@ -36,3 +36,24 @@ object DayGoal {
         return mark(day, g).takeIf { it != lastMark }
     }
 }
+
+/**
+ * **Meta de custo fixo do dia** no anel mais de fora do ícone "M" (pedido do dono, 04/12/2026): enche
+ * com o custo fixo que o dia já descontou (% do valor das corridas finalizadas + lucro acima da meta que
+ * abateu os fixos — `PeriodTotals.fixedCost`) até a meta do dia (`FixedToday.dayGoal`: o que falta pagar
+ * no mês ÷ dias rodados que faltam). Mesmas contas do [DayGoal]; a comemoração é uma vez por dia.
+ */
+object FixedDayGoal {
+    fun reached(paid: Double, goal: Double?): Boolean = DayGoal.reached(paid, goal)
+
+    fun fraction(paid: Double, goal: Double?): Double? = DayGoal.fraction(paid, goal)
+
+    /**
+     * Comemorar agora? Devolve a marca a salvar (o dia), ou null. A meta do fixo muda com o mês (custo
+     * novo, corrida de ontem marcada depois), então a marca é só o dia: não repete no mesmo dia.
+     */
+    fun celebration(paid: Double, goal: Double?, day: String, lastMark: String?): String? {
+        if (!reached(paid, goal)) return null
+        return day.takeIf { it != lastMark }
+    }
+}

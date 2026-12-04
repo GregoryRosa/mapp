@@ -274,4 +274,33 @@ class FixedPlanTest {
         // A curta (R$ 6/km) continua com lucro por km melhor que a longa (R$ 5/km).
         assertTrue(OfferEvaluator.metrics(curta, cfg).netPerKm!! > OfferEvaluator.metrics(longa, cfg).netPerKm!!)
     }
+
+    // ------------------------------------------------------------------ meta de custo fixo do dia (anel do "M")
+
+    @Test fun meta_do_fixo_do_dia_e_o_que_falta_pelos_dias_rodados() {
+        // 1º de novembro, 30 dias rodados num mês de 30: 1.500 ÷ 30 = 50 por dia.
+        val first = FixedPlan.today(total, everyDay, emptyList(), null, at(1, 10), zone)
+        assertEquals(30.0, first.workDaysLeft, eps)
+        assertEquals(50.0, first.dayGoal!!, eps)
+        // Num dia no ritmo da base (R$ 200), a % do dia dá a própria meta.
+        assertEquals(first.dayGoal!!, first.share * everyDay.grossPerDay, eps)
+        // Dia 11 com 600 já pagos: faltam 900 em 20 dias = 45.
+        val paid = shift(1, rides = 240, share = 0.25) // R$ 2.400 × 25% = 600
+        val later = FixedPlan.today(total, everyDay, listOf(paid), null, at(11, 10), zone)
+        assertEquals(45.0, later.dayGoal!!, eps)
+        // Corridas de hoje não mexem na meta do dia (ela vale o dia inteiro).
+        val today = shift(11, rides = 20, share = 0.25)
+        assertEquals(45.0, FixedPlan.today(total, everyDay, listOf(paid, today), null, at(11, 21), zone).dayGoal!!, eps)
+    }
+
+    @Test fun meta_do_fixo_com_meio_mes_rodado_e_sem_nada_a_pagar() {
+        // 15 dias rodados no mês: dia 21 tem 10 dias de calendário → 1 + 0,5 × 9 = 5,5 dias rodados.
+        val half = everyDay.copy(daysPerMonth = 15.0)
+        val p = FixedPlan.today(total, half, emptyList(), null, at(21, 10), zone)
+        assertEquals(5.5, p.workDaysLeft, eps)
+        assertEquals(total / 5.5, p.dayGoal!!, eps)
+        // Mês já pago: sem meta (o anel some).
+        val all = shift(1, rides = 600, share = 0.25) // 6.000 × 25% = 1.500
+        assertNull(FixedPlan.today(total, everyDay, listOf(all), null, at(21, 10), zone).dayGoal)
+    }
 }
