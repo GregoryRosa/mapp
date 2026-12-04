@@ -192,6 +192,61 @@ class RideRatesTest {
         assertFalse(RideRates.counts(RawOffer(Platform.UBER, 10.0, rawText = "Radar de viagens\nR$ 10,00")))
     }
 
+    @Test fun selo_exclusivo_na_tela() {
+        assertTrue(RideRates.isExclusive("UberX\nExclusivo\nR$ 24,54"))
+        assertTrue(RideRates.isExclusive("Comfort · Exclusiva"))
+        assertTrue(RideRates.isExclusive("2 Priority Exclusivo"))
+        assertTrue(RideRates.isExclusive("c Exclusivo"))
+        assertTrue(RideRates.isExclusive("EXCLUSIVE"))
+        // Erros comuns do OCR.
+        assertTrue(RideRates.isExclusive("Exc1usivo"))
+        assertTrue(RideRates.isExclusive("Exciusivo"))
+        assertTrue(RideRates.isExclusive("Exclusiv0"))
+        assertFalse(RideRates.isExclusive(""))
+        assertFalse(RideRates.isExclusive("UberX\nR$ 24,54\nAceitar"))
+        assertFalse(RideRates.isExclusive("Rua Excelsior, 10"))
+    }
+
+    @Test fun aceitacao_so_com_as_solicitacoes_exclusivas() {
+        // Como na Uber ("Solicitações de viagem exclusivas"): oferta sem o selo não entra.
+        val list = listOf(
+            RateOffer(1, true),
+            RateOffer(2, null),
+            RateOffer(3, true),
+            RateOffer(4, null, exclusive = false),
+            RateOffer(5, null, exclusive = false),
+            RateOffer(6, true, exclusive = false),
+        )
+        val r = RideRates.acceptance(list, none, null)
+        assertEquals(2, r.hits)
+        assertEquals(3, r.count)
+        assertEquals(66.67, r.percent!!, 0.01)
+        // Recusa de oferta sem selo não vira "recusa nova" para o aviso.
+        assertEquals(2L, r.lastMissAt)
+        // Cancelamento: das aceitas, exclusivas ou não.
+        val c = RideRates.cancellation(list + RateOffer(7, null, cancelled = true, exclusive = false), null)
+        assertEquals(4, c.count)
+        assertEquals(1, c.hits)
+    }
+
+    @Test fun mesmo_cartao_relido_com_o_selo_numa_leitura_so() {
+        val card = RateCard(24.54, 6, 1.6, 29, 14.8)
+        // 1ª leitura sem o selo (OCR), relida com ele e aceita: uma exclusiva aceita.
+        val list = listOf(
+            RateOffer(1_000, null, card = card, exclusive = false),
+            RateOffer(20_000, true, card = card, exclusive = true),
+        )
+        val r = RideRates.acceptance(list, none, null)
+        assertEquals(1, r.count)
+        assertEquals(100.0, r.percent!!, 0.001)
+        // Ao contrário: o selo na 1ª, a aceita sem ele — continua exclusiva.
+        val swapped = listOf(
+            RateOffer(1_000, null, card = card, exclusive = true),
+            RateOffer(20_000, true, card = card, exclusive = false),
+        )
+        assertEquals(1, RideRates.acceptance(swapped, none, null).count)
+    }
+
     @Test fun bases_lidas_guardadas() {
         val b = RateBases().with(UberRates(85.0, null), 1_000L)
         assertEquals(RateBase(85.0, 1_000L), b.acceptance)
