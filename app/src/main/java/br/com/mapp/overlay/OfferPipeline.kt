@@ -3,6 +3,7 @@ package br.com.mapp.overlay
 import android.content.Context
 import android.util.Log
 import br.com.mapp.MappApp
+import br.com.mapp.core.accept.RideRates
 import br.com.mapp.core.bus.OfferBus
 import br.com.mapp.core.engine.OfferEvaluator
 import br.com.mapp.core.engine.OfferSanity
@@ -62,6 +63,9 @@ class OfferPipeline(
         @Volatile var superseded = false
         /** Tipo da corrida: o do 1º quadro ou o lido num quadro seguinte (o OCR nem sempre pega o "UberX"). */
         @Volatile var category: String? = raw.category
+
+        /** Texto da tela: o do 1º quadro ou o de um quadro seguinte que leu o selo "Exclusivo" (taxa de aceitação). */
+        @Volatile var rawText: String = raw.rawText
     }
 
     /** Suspende enquanto o escopo estiver ativo (rodar no lifecycleScope do serviço). */
@@ -80,13 +84,16 @@ class OfferPipeline(
             if (identity == lastIdentity && raw.capturedAt - lastSeenAt < DEDUP_WINDOW_MS) {
                 // O leitor republicou a mesma oferta: re-mostra e deixa a avaliação em curso terminar.
                 lastSeenAt = raw.capturedAt
-                val run = evaluation
-                val lateCategory = raw.category
-                if (lateCategory != null && run != null && run.category == null && run.raw.capturedAt == raw.capturedAt) {
-                    // Só o tipo chegou agora: entra no Card, na memória do aceite e no histórico (a jornada
+                val run = evaluation?.takeIf { it.raw.capturedAt == raw.capturedAt }
+                val lateCategory = raw.category?.takeIf { run != null && run.category == null }
+                // Selo "Exclusivo" lido só agora: o histórico precisa dele para a taxa de aceitação.
+                val lateBadge = run != null && !RideRates.isExclusive(run.rawText) && RideRates.isExclusive(raw.rawText)
+                if (run != null && (lateCategory != null || lateBadge)) {
+                    // Só o tipo/selo chegou agora: entra no Card, na memória do aceite e no histórico (a jornada
                     // completa a corrida já contada pelo histórico).
-                    run.category = lateCategory
-                    lastEvaluated = lastEvaluated?.withCategory(lateCategory)
+                    if (lateCategory != null) run.category = lateCategory
+                    if (lateBadge) run.rawText = raw.rawText
+                    lastEvaluated = lastEvaluated?.withLate(run)
                     val pending = job
                     launch {
                         pending?.join()
@@ -128,7 +135,7 @@ class OfferPipeline(
 
         // Etapa 1: semáforo imediato.
         var result = OfferEvaluator.evaluate(raw, profile, cost)
-        show(result.withCategory(current.category))
+        show(result.withLate(current))
 
         try {
             // Etapa 2: coleta, paradas e destino no mapa, e zonas.
@@ -144,11 +151,11 @@ class OfferPipeline(
                 if (located.first != null || located.second != null || located.third.any { it != null }) {
                     result = OfferEvaluator.evaluate(raw, profile, cost, zones, located.first, located.second)
                         .copy(stops = located.third)
-                    show(result.withCategory(current.category))
+                    show(result.withLate(current))
                 }
             }
         } finally {
-            if (!current.superseded) withContext(NonCancellable) { safeRecord(result.withCategory(current.category)) }
+            if (!current.superseded) withContext(NonCancellable) { safeRecord(result.withLate(current)) }
         }
     }
 
@@ -162,8 +169,13 @@ class OfferPipeline(
         }
     }
 
-    private fun EvaluatedOffer.withCategory(category: String?): EvaluatedOffer =
-        if (category == null || raw.category == category) this else copy(raw = raw.copy(category = category))
+    /** Tipo e texto lidos depois do 1º quadro ([Run.category], [Run.rawText]). */
+    private fun EvaluatedOffer.withLate(run: Run): EvaluatedOffer {
+        val category = run.category?.takeIf { it != raw.category }
+        val text = run.rawText.takeIf { it != raw.rawText && raw.capturedAt == run.raw.capturedAt }
+        if (category == null && text == null) return this
+        return copy(raw = raw.copy(category = category ?: raw.category, rawText = text ?: raw.rawText))
+    }
 
     private fun show(result: EvaluatedOffer) {
         lastEvaluated = result

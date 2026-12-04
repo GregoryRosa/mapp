@@ -409,8 +409,8 @@ class QuickBubbleView(
         addView(cancelMaxLabel, fullWidth(10))
         addView(cancelMaxBar, fullWidth(2))
         addView(text(11f, color = SECONDARY).apply {
-            text = "Aceitação = das últimas 100 ofertas da Uber, quantas você aceitou (recusar ou deixar expirar conta " +
-                "contra; Radar de viagens não conta). Cancelamento = das últimas 100 aceitas, quantas foram canceladas " +
+            text = "Aceitação = das últimas 100 ofertas exclusivas da Uber (com o selo \"Exclusivo\" no cartão), quantas " +
+                "você aceitou (recusar ou deixar expirar conta contra; oferta sem o selo e Radar de viagens não contam). Cancelamento = das últimas 100 aceitas, quantas foram canceladas " +
                 "depois do aceite (cancelamento do passageiro fica entre as aceitas sem contar). Para ficar igual ao " +
                 "app da Uber, abra na Uber a página de detalhes de cada taxa (Menu → sua foto → toque na taxa): o MApp " +
                 "lê as contagens (aceitas, recusadas, canceladas e as últimas 10) e conta a partir delas — quando as " +

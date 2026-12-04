@@ -1,5 +1,6 @@
 package br.com.mapp.data
 
+import br.com.mapp.core.accept.RideRates
 import br.com.mapp.core.model.EvaluatedOffer
 import br.com.mapp.core.model.FilterProfile
 import br.com.mapp.core.model.Zone
@@ -65,6 +66,10 @@ class RoomOfferHistoryRepository(private val dao: OfferDao) : OfferHistoryReposi
             if (accepted == null) entity = entity.copy(accepted = prior.accepted)
             // Tipo lido num quadro anterior não se perde quando a oferta é regravada sem ele.
             if (entity.category == null) entity = entity.copy(category = prior.category)
+            // Nem o selo "Exclusivo" (taxa de aceitação): fica o texto da tela que o leu.
+            if (RideRates.isExclusive(prior.rawText) && !RideRates.isExclusive(entity.rawText)) {
+                entity = entity.copy(rawText = prior.rawText)
+            }
             dao.deleteOffer(prior.id)
         }
         dao.insert(entity)

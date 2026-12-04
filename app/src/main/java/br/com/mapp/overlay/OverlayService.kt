@@ -760,6 +760,7 @@ class OverlayService : LifecycleService() {
                     cancelled = by == CancelBy.DRIVER || by == CancelBy.ASKING,
                     riderCancelled = by == CancelBy.RIDER,
                     card = RateCard(raw.price, raw.pickupMin, raw.pickupKm, raw.tripMin, raw.tripKm),
+                    exclusive = RideRates.isExclusive(raw.rawText),
                 )
             }
             .toList()
