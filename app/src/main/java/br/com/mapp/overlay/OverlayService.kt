@@ -36,6 +36,7 @@ import br.com.mapp.core.accept.RateTone
 import br.com.mapp.core.accept.RideRate
 import br.com.mapp.core.accept.RideRates
 import br.com.mapp.core.goal.DayGoal
+import br.com.mapp.core.goal.FixedDayGoal
 import br.com.mapp.core.goal.GoalAdvance
 import br.com.mapp.core.goal.GoalPlan
 import br.com.mapp.core.model.Platform
@@ -583,18 +584,22 @@ class OverlayService : LifecycleService() {
                 }
                 combine(day, repos.vehicle.config()) { d, cost ->
                     // Lucro acima da meta que foi abater os fixos já está no custo fixo (ShiftTrip.fixedExtra).
+                    val now = System.currentTimeMillis()
                     val t = PeriodMath.totals(
                         p.from, p.to, d.current, d.history, d.offers, d.entries, cost.costPerKm,
-                        System.currentTimeMillis(), fixedShare = cost.fixedShare,
+                        now, fixedShare = cost.fixedShare,
                     )
-                    DayContext(p, workDay, d.offers, d.entries, cost, d.goal) to t
+                    DayContext(p, workDay, d.offers, d.entries, cost, d.goal, fixedDayGoal(cost, d.history, d.current, now)) to t
                 }
             }.collect { (c, totals) ->
                 dayContext = c
                 dayTotals = totals
                 dailyGoal = c.goal
                 pushDay()
-                celebrateGoal(java.time.LocalDate.ofEpochDay(c.workDay), totals.net, c.goal)
+                val workDate = java.time.LocalDate.ofEpochDay(c.workDay)
+                val goalSound = celebrateGoal(workDate, totals.net, c.goal)
+                // As duas metas na mesma corrida: o som do fixo vem depois do da meta, sem cortá-lo.
+                celebrateFixed(workDate, totals.fixedCost, c.fixedGoal, if (goalSound) BOTH_GOALS_GAP_MS else 0L)
             }
         }
     }
@@ -654,7 +659,20 @@ class OverlayService : LifecycleService() {
         val entries: List<FinanceEntry>,
         val cost: VehicleCostConfig,
         val goal: Double?,
+        /** Meta de custo fixo do dia (`FixedToday.dayGoal`): anel mais de fora do "M". */
+        val fixedGoal: Double? = null,
     )
+
+    /**
+     * Meta de custo fixo do dia de trabalho (`FixedToday.dayGoal`: o que falta pagar no mês ÷ dias
+     * rodados que faltam); null sem custo fixo.
+     */
+    private fun fixedDayGoal(cost: VehicleCostConfig, history: List<Shift>, current: Shift?, now: Long): Double? {
+        if (!cost.hasFixed) return null
+        val zone = java.time.ZoneId.systemDefault()
+        val since = cost.ledger.since ?: FixedPlan.startDate(history, current, now, zone)
+        return FixedPlan.today(cost.fixedMonthTotal, cost.kmBase, history, current, now, zone, since).dayGoal
+    }
 
     private data class DayInputs(
         val current: Shift?,
@@ -687,6 +705,9 @@ class OverlayService : LifecycleService() {
                 rides = t.rides,
                 perKm = t.perKm,
                 perHour = t.perHour,
+                // Anel do custo fixo do dia: o fixo já descontado hoje (% + lucro acima da meta).
+                fixedPaid = t.fixedCost,
+                fixedGoal = dayContext?.fixedGoal,
             ),
         )
     }
@@ -794,11 +815,27 @@ class OverlayService : LifecycleService() {
      * Meta do dia batida (lucro líquido): som de dinheiro + aviso, uma vez por dia de trabalho e por
      * valor de meta (a meia-noite com a jornada aberta não repete o som).
      */
-    private fun celebrateGoal(workDate: java.time.LocalDate, net: Double, goal: Double?) {
-        val mark = DayGoal.celebration(net, goal, workDate.toString(), OverlayPrefs.goalMark(this)) ?: return
+    /**
+     * Custo fixo do dia pago (anel mais de fora do "M"): som escolhido nos ajustes do botão + aviso, uma
+     * vez por dia de trabalho. Com o anel escondido, nada.
+     */
+    private fun celebrateFixed(workDate: java.time.LocalDate, paid: Double, goal: Double?, delayMs: Long) {
+        val style = OverlayPrefs.bubbleStyle(this)
+        if (!style.fixedRing) return
+        val mark = FixedDayGoal.celebration(paid, goal, workDate.toString(), OverlayPrefs.fixedGoalMark(this)) ?: return
+        OverlayPrefs.setFixedGoalMark(this, mark)
+        if (delayMs <= 0) cashSound?.playGoal(style.fixedSound)
+        else lifecycleScope.launch { delay(delayMs); cashSound?.playGoal(style.fixedSound) }
+        tripToast("🧾 Custo fixo do dia pago! ${ShiftMath.money(paid)} de ${ShiftMath.money(goal ?: paid)}")
+    }
+
+    /** Devolve true se comemorou agora (tocou o som). */
+    private fun celebrateGoal(workDate: java.time.LocalDate, net: Double, goal: Double?): Boolean {
+        val mark = DayGoal.celebration(net, goal, workDate.toString(), OverlayPrefs.goalMark(this)) ?: return false
         OverlayPrefs.setGoalMark(this, mark)
         cashSound?.playGoal() // som escolhido nos ajustes do botão "M"
         tripToast("🎯 Meta do dia batida! Lucro de ${ShiftMath.money(net)} de ${ShiftMath.money(goal ?: net)}")
+        return true
     }
 
     private fun offerLabel(raw: RawOffer): String {
@@ -1543,6 +1580,8 @@ class OverlayService : LifecycleService() {
         private const val OFFLINE_TICK_MS = 15_000L
         /** Folga depois da meia-noite para o dia novo começar. */
         private const val DAY_ROLL_MS = 2_000L
+        /** Meta de lucro e custo fixo completos juntos: o som do fixo espera o da meta acabar. */
+        private const val BOTH_GOALS_GAP_MS = 1_800L
         private const val PIN_FIX_MS = 4_000L
         /** Avisos comuns na tela (o Toast curto era 2 s). */
         private const val NOTICE_MS = 4_000L

@@ -37,6 +37,7 @@ object OverlayPrefs {
     const val KEY_STOP_SOUND = "stop_sound"
     const val KEY_STOP_SOUND_URI = "stop_sound_uri"
     const val KEY_GOAL_MARK = "goal_mark"
+    const val KEY_FIXED_GOAL_MARK = "fixed_goal_mark"
     const val KEY_BUBBLE_STYLE = "bubble_style"
     const val KEY_NOTICE_LAYOUT = "notice_layout"
     const val KEY_STREETVIEW_ON = "streetview_on"
@@ -214,6 +215,13 @@ object OverlayPrefs {
 
     fun setGoalMark(context: Context, mark: String) {
         of(context).edit().putString(KEY_GOAL_MARK, mark).apply()
+    }
+
+    /** Último dia em que o custo fixo do dia ficou pago com som (`core/goal/FixedDayGoal`). */
+    fun fixedGoalMark(context: Context): String? = of(context).getString(KEY_FIXED_GOAL_MARK, null)
+
+    fun setFixedGoalMark(context: Context, mark: String) {
+        of(context).edit().putString(KEY_FIXED_GOAL_MARK, mark).apply()
     }
 
     /** Aparência do botão "M" (cores, giro e som da meta), escolhida no painel ⚙ do próprio botão. */

@@ -32,10 +32,22 @@ data class FixedToday(
     val extraBefore: Double = 0.0,
     /** Lucro acima da meta que as corridas de hoje mandaram para o custo fixo (baixa a % só de amanhã em diante). */
     val extraToday: Double = 0.0,
+    /**
+     * Dias rodados que ainda vêm no mês, contando hoje inteiro: 1 + proporção de dias rodados da base ×
+     * dias do calendário depois de hoje (a mesma conta do faturamento que falta).
+     */
+    val workDaysLeft: Double = 1.0,
 ) {
     /** Falta pagar no mês (antes das corridas de hoje). */
     val remaining: Double get() = max(0.0, monthTotal - paid)
     val monthEnd: LocalDate get() = YearMonth.from(day).atEndOfMonth()
+
+    /**
+     * **Meta de custo fixo do dia** (anel de fora do ícone "M"): o que falta pagar no mês antes de hoje
+     * ([remaining]) ÷ dias rodados que faltam, contando hoje ([workDaysLeft]). Num dia com o faturamento
+     * da base, a % do dia sobre as corridas dá esse valor. Não muda durante o dia. null = nada a pagar.
+     */
+    val dayGoal: Double? get() = if (remaining < 0.005 || workDaysLeft <= 0) null else remaining / workDaysLeft
 
     /** Abatido no mês pelo lucro acima da meta, contando hoje. */
     val extraMonth: Double get() = extraBefore + extraToday
@@ -143,6 +155,8 @@ object FixedPlan {
             startedOn = since?.takeIf { YearMonth.from(it) == month && it.dayOfMonth > 1 },
             extraBefore = before.sumOf { it.fixedExtra },
             extraToday = todays.sumOf { it.fixedExtra },
+            // Base sem dias rodados: conta todos os dias do calendário que faltam.
+            workDaysLeft = 1 + (if (workRatio > 0) workRatio else 1.0) * (daysLeft - 1),
         )
     }
 
