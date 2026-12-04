@@ -63,12 +63,16 @@ import br.com.mapp.core.model.ExtraKmCost
 import br.com.mapp.core.model.FixedLedger
 import br.com.mapp.core.model.FuelType
 import br.com.mapp.core.model.KmBase
+import br.com.mapp.core.model.Platform
 import br.com.mapp.core.model.VehicleCostConfig
 import br.com.mapp.core.shift.CostSplit
+import br.com.mapp.core.goal.GoalAdvance
 import br.com.mapp.core.shift.FixedPlan
+import br.com.mapp.core.shift.Shift
 import br.com.mapp.core.shift.FixedToday
 import br.com.mapp.core.shift.KmAverage
 import br.com.mapp.core.shift.KmAverages
+import br.com.mapp.overlay.GoalAdvanceStore
 import br.com.mapp.overlay.ShiftTracker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -174,6 +178,7 @@ object FixedCostsSync {
                 repos.vehicle.save(cfg)
             }
         }
+        convertLegacyAdvance(app, cfg, current, now, zone, day)
         if (!cfg.hasFixed) {
             if (cfg.ledger != FixedLedger()) repos.vehicle.saveLedger(FixedLedger())
             ShiftTracker.applyCostToday(app, cfg.costPerKm, CostSplit.parts(cfg), 0.0, now, day)
@@ -195,6 +200,34 @@ object FixedCostsSync {
         val ledger = FixedLedger(share = plan.share, since = since, settled = settled)
         if (ledger != cfg.ledger) repos.vehicle.saveLedger(ledger)
         ShiftTracker.applyCostToday(app, cfg.costPerKm, CostSplit.parts(cfg), plan.share, now, plan.day)
+    }
+
+    /**
+     * Saldo da versão anterior da meta batida (lucro adiantado para os dias seguintes): as corridas
+     * adiantadas no mês em aberto passam a **abater o custo fixo do mês** (`ShiftTrip.fixedExtra`), até o
+     * que falta pagar; as de meses já fechados voltam a ser só lucro. Uma vez só: o saldo é apagado.
+     */
+    private fun convertLegacyAdvance(
+        app: android.content.Context,
+        cfg: VehicleCostConfig,
+        current: Shift?,
+        now: Long,
+        zone: ZoneId,
+        day: java.time.LocalDate,
+    ) {
+        val book = GoalAdvanceStore.book(app).value
+        if (book.diversions.isEmpty()) return
+        if (cfg.hasFixed) {
+            val history = ShiftTracker.history(app).value
+            val since = cfg.ledger.since ?: FixedPlan.startDate(history, current, now, zone)
+            val plan = FixedPlan.today(cfg.fixedMonthTotal, cfg.kmBase, history, current, now, zone, since)
+            val first = maxOf(YearMonth.from(day).atDay(1), since).toEpochDay()
+            GoalAdvance.fromLegacy(book.diversions, first, day.toEpochDay(), plan.leftNow(cfg.fixedShare)).forEach { d ->
+                val platform = Platform.entries.firstOrNull { it.name == d.platform } ?: return@forEach
+                ShiftTracker.setFixedExtra(app, d.rideAt, platform, d.amount)
+            }
+        }
+        GoalAdvanceStore.update(app) { it.copy(diversions = emptyList()) }
     }
 }
 
@@ -676,7 +709,16 @@ internal fun fixedPlanText(p: FixedToday, total: Double): String {
             "${Format.brl(50.0 * p.share)}. Faturando menos que o previsto a % sobe, faturando mais ela desce; no fim do " +
             "mês a soma dá ${Format.brl(p.monthTotal)}."
     }
-    return start + left
+    // Meta do dia batida: o lucro das corridas seguintes pagou parte dos fixos (GoalAdvance).
+    val extra = when {
+        p.extraMonth < 0.005 -> ""
+        p.extraToday < 0.005 ->
+            " Lucro acima da meta já abateu ${Format.brl(p.extraBefore)} dos custos fixos deste mês (está no já pago)."
+        else ->
+            " Lucro acima da meta abateu ${Format.brl(p.extraMonth)} dos custos fixos deste mês; os " +
+                "${Format.brl(p.extraToday)} de hoje baixam a % a partir de amanhã."
+    }
+    return start + left + extra
 }
 
 /** Marcas do diálogo de nome para custo novo (as linhas usam key ≥ 0). */

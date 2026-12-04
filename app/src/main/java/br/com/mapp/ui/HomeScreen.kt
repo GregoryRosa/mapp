@@ -76,12 +76,10 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import br.com.mapp.core.shift.OfflinePause
 import br.com.mapp.core.shift.ShiftMath
-import br.com.mapp.core.goal.GoalAdvance
 import br.com.mapp.finance.Format
 import br.com.mapp.finance.NetToggle
 import br.com.mapp.finance.ReportMath
 import br.com.mapp.finance.rememberNow
-import br.com.mapp.finance.rememberAdvanceDay
 import br.com.mapp.finance.rememberPeriodTotals
 import br.com.mapp.core.nav.NavApp
 import br.com.mapp.core.nav.NavHold
@@ -605,9 +603,8 @@ private fun ShiftCard(copilotRunning: Boolean) {
     val cur = current
     val period = ReportMath.workDay(cur?.startedAt, now)
     val t = rememberPeriodTotals(period, now)
-    // Meta batida: o lucro das corridas seguintes vai para as despesas dos próximos dias.
-    val advance = rememberAdvanceDay(ReportMath.dateOf(period.from), t)
-    val dayNet = GoalAdvance.net(t.net, advance)
+    // Meta batida: o lucro das corridas seguintes já está no custo fixo (abate o do mês).
+    val dayNet = t.net
     val today = ReportMath.dayOf(now)
     var net by rememberSaveable { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -664,8 +661,9 @@ private fun ShiftCard(copilotRunning: Boolean) {
                         "Desgaste ${ShiftMath.money(t.kmCost)} (${ShiftMath.km(t.km)} × R$ " +
                             "${t.kmCostPerKm?.let { ShiftMath.num(it, 2) } ?: "—"}/km)" +
                             (t.fixedShare?.let { share ->
-                                " + fixos ${ShiftMath.money(t.fixedCost)} (${ShiftMath.num(share * 100, 1)}% do valor das corridas)"
+                                " + fixos ${ShiftMath.money(t.fixedCost - t.goalExtra)} (${ShiftMath.num(share * 100, 1)}% do valor das corridas)"
                             } ?: "") +
+                            (if (t.goalExtra >= 0.005) " + ${ShiftMath.money(t.goalExtra)} do lucro acima da meta (abatidos dos fixos do mês)" else "") +
                             if (t.expenses > 0) " + gastos lançados ${ShiftMath.money(t.expenses)}" else "",
                         style = dim, color = MappColors.TextDim,
                     )
@@ -673,10 +671,9 @@ private fun ShiftCard(copilotRunning: Boolean) {
                 if (t.pendingRides > 0) {
                     Text("🚕 ${t.pendingRides} em andamento · soma no ganho ao finalizar", style = dim, color = MappColors.Teal)
                 }
-                if (!advance.isEmpty) {
+                if (t.goalExtra >= 0.005) {
                     Text(
-                        "🛡️ Adiantado para as despesas ${ShiftMath.money(advance.diverted)} · " +
-                            "custos pagos pelo adiantamento ${ShiftMath.money(advance.used)} · saldo ${ShiftMath.money(advance.left)}",
+                        "🛡️ Meta batida: ${ShiftMath.money(t.goalExtra)} do lucro acima da meta abatidos do custo fixo do mês",
                         style = dim, color = MappColors.Teal,
                     )
                 }

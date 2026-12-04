@@ -28,10 +28,24 @@ data class FixedToday(
     val day: LocalDate,
     /** Dia em que o rateio começou, se foi neste mês (o mês paga só a parte daí até o fim). */
     val startedOn: LocalDate? = null,
+    /** Parte de [paid] que veio do lucro acima da meta nos dias anteriores do mês ([Shift.fixedExtra]). */
+    val extraBefore: Double = 0.0,
+    /** Lucro acima da meta que as corridas de hoje mandaram para o custo fixo (baixa a % só de amanhã em diante). */
+    val extraToday: Double = 0.0,
 ) {
     /** Falta pagar no mês (antes das corridas de hoje). */
     val remaining: Double get() = max(0.0, monthTotal - paid)
     val monthEnd: LocalDate get() = YearMonth.from(day).atEndOfMonth()
+
+    /** Abatido no mês pelo lucro acima da meta, contando hoje. */
+    val extraMonth: Double get() = extraBefore + extraToday
+
+    /**
+     * Falta pagar no mês **agora**: [remaining] − o que as corridas de hoje já descontaram com a % do
+     * dia ([share] × [grossToday]) − o que hoje já abateu com o lucro acima da meta. É o teto do que a
+     * próxima corrida acima da meta ainda pode abater (o mês nunca paga mais que o total).
+     */
+    fun leftNow(share: Double = this.share): Double = max(0.0, remaining - share * grossToday - extraToday)
 }
 
 /**
@@ -49,6 +63,9 @@ data class FixedToday(
  *   já faturou mais que isso, divide pelo bruto de hoje: o dia nunca desconta mais do que falta.
  * - **Mês encerrado** ([settle]): o último dia rodado fecha a conta — o que faltava ÷ bruto daquele
  *   dia —, então a soma do mês é exatamente o total.
+ *
+ * **Meta do dia batida:** o lucro das corridas seguintes abate o custo fixo do mês ([Shift.fixedExtra],
+ * `core/goal/GoalAdvance`): entra em *já pago* e baixa a % a partir do dia seguinte (a de hoje fica).
  *
  * Todas as corridas de um dia usam a mesma % (as jornadas encerradas do dia acompanham as mudanças).
  * Corridas fora de jornada não entram no rateio: o bruto médio por dia também é só das jornadas.
@@ -104,11 +121,11 @@ object FixedPlan {
         val month = YearMonth.from(day)
         val target = monthTarget(total, month, since)
         val first = maxOf(month.atDay(1), since ?: month.atDay(1))
-        val paid = history
-            .filter { val d = dateOf(it.startedAt, zone); d >= first && d < day }
-            .sumOf { charged(it) }
-        val grossToday = history.filter { dateOf(it.startedAt, zone) == day }.sumOf { it.finishedGross } +
-            (current?.finishedGross ?: 0.0)
+        val before = history.filter { val d = dateOf(it.startedAt, zone); d >= first && d < day }
+        // Inclui o lucro acima da meta que os dias anteriores mandaram para os fixos (Shift.fixedExtra).
+        val paid = before.sumOf { charged(it) }
+        val todays = history.filter { dateOf(it.startedAt, zone) == day } + listOfNotNull(current)
+        val grossToday = todays.sumOf { it.finishedGross }
         val daysLeft = (ChronoUnit.DAYS.between(day, month.atEndOfMonth()) + 1).toInt()
         // Dias rodados que ainda vêm: a proporção de dias rodados da base sobre os dias que faltam.
         val workRatio = min(1.0, base.daysPerMonth / month.lengthOfMonth())
@@ -124,14 +141,17 @@ object FixedPlan {
             daysLeft = daysLeft,
             day = day,
             startedOn = since?.takeIf { YearMonth.from(it) == month && it.dayOfMonth > 1 },
+            extraBefore = before.sumOf { it.fixedExtra },
+            extraToday = todays.sumOf { it.fixedExtra },
         )
     }
 
     /**
      * Fecha o mês [month] (já encerrado): as jornadas do último dia com faturamento passam a descontar
      * o que faltava pagar ÷ bruto daquele dia ([Shift.fixedShare]; o legado [Shift.fixedPerRide] sai), e
-     * a soma do mês fica igual ao [total] (ou à parte dele, no mês em que o rateio começou). Sem corrida
-     * no mês, nada muda.
+     * a soma do mês fica igual ao [total] (ou à parte dele, no mês em que o rateio começou). O lucro
+     * acima da meta mandado para os fixos ([Shift.fixedExtra]) conta como pago, também o do último dia.
+     * Sem corrida no mês, nada muda.
      */
     fun settle(history: List<Shift>, total: Double, month: YearMonth, zone: ZoneId, since: LocalDate? = null): List<Shift> {
         val target = monthTarget(total, month, since)
@@ -140,8 +160,9 @@ object FixedPlan {
         val inMonth = history.filter { val d = dateOf(it.startedAt, zone); d >= first && d <= last }
         val lastDay = inMonth.filter { it.finishedGross > 0 }.maxOfOrNull { dateOf(it.startedAt, zone) } ?: return history
         val paid = inMonth.filter { dateOf(it.startedAt, zone) < lastDay }.sumOf { charged(it) }
-        val gross = inMonth.filter { dateOf(it.startedAt, zone) == lastDay }.sumOf { it.finishedGross }
-        val share = max(0.0, target - paid) / gross
+        val lastShifts = inMonth.filter { dateOf(it.startedAt, zone) == lastDay }
+        val gross = lastShifts.sumOf { it.finishedGross }
+        val share = max(0.0, target - paid - lastShifts.sumOf { it.fixedExtra }) / gross
         return history.map {
             if (dateOf(it.startedAt, zone) == lastDay) it.copy(fixedShare = share, fixedPerRide = null) else it
         }
@@ -151,7 +172,8 @@ object FixedPlan {
 
     /**
      * R$ de custo fixo que a jornada encerrada descontou, pela regra do [ShiftMath.summary]: % gravada ×
-     * bruto; legado R$ por corrida × corridas; sem nenhum dos dois (antes dos custos fixos) = 0.
+     * bruto; legado R$ por corrida × corridas; sem nenhum dos dois (antes dos custos fixos) = 0; mais o
+     * lucro acima da meta mandado para os fixos ([Shift.fixedExtra]).
      */
     private fun charged(s: Shift): Double = ShiftMath.fixedCostOf(s, fixedShare = 0.0)
 

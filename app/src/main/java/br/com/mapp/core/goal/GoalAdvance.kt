@@ -1,31 +1,31 @@
 package br.com.mapp.core.goal
 
-import br.com.mapp.core.repo.FinanceEntry
-import br.com.mapp.core.repo.OfferRecord
-import br.com.mapp.core.shift.PeriodMath
-import br.com.mapp.core.shift.Shift
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 
 /*
- * Meta do dia batida → o lucro das próximas corridas vai para as despesas dos próximos dias
- * (pedido do dono em 26/11/2026). Kotlin puro: quem guarda é overlay/GoalAdvanceStore e quem decide
- * na hora em que a corrida termina é o OverlayService.
+ * Meta do dia batida → o lucro das próximas corridas **abate o custo fixo do mês** (pedido do dono em
+ * 26/11/2026; em 04/12/2026 trocou o saldo para os dias seguintes por este abatimento). Kotlin puro:
+ * quem decide na hora em que a corrida termina é o OverlayService; o valor fica gravado na própria
+ * corrida (`ShiftTrip.fixedExtra`) e o estado da meta do dia em overlay/GoalAdvanceStore.
  *
  * - Com o lucro líquido do dia (bruto − custo do carro − gastos lançados) na meta, a corrida que
- *   termina não soma mais no lucro do dia: o que ela deixa (valor − % dos custos fixos) fica
- *   **adiantado** para pagar as despesas dos dias seguintes. O bruto continua inteiro à vista.
+ *   termina não soma mais no lucro do dia: o que ela deixa (valor − % dos custos fixos) vai **pagar o
+ *   custo fixo do mês** — conta como custo fixo pago (`ShiftMath.fixedCostOf`), entra em *já pago* no
+ *   rateio (`FixedPlan`) e a % dos fixos das corridas cai **a partir do dia seguinte**. O bruto continua
+ *   inteiro à vista.
+ * - Teto: o que ainda falta pagar no mês (`FixedToday.leftNow`). Fixos do mês já pagos (ou sem custo
+ *   fixo) → a corrida volta a somar no lucro do dia.
  * - O desgaste dos km continua saindo do dia: se o lucro cair abaixo da meta, as corridas voltam a
- *   somar no dia até ele passar [REFILL] (meta + 10%); aí voltam a adiantar. Repete quantas vezes for.
- * - Nos dias seguintes, os custos do dia (desgaste + fixos + gastos lançados) saem primeiro do que
- *   foi adiantado; quando ele acaba, voltam a sair do lucro do dia.
+ *   somar no dia até ele passar [GoalAdvance.REFILL] (meta + 10%); aí voltam a abater. Repete quantas
+ *   vezes for.
  */
 
 /**
- * Corrida cujo lucro foi adiantado para as despesas. [rideAt]/[platform] identificam a corrida na
- * jornada (`ShiftTrip.atMillis` + app): corrida que sai da jornada leva o adiantamento junto.
- * [day] = dia de trabalho (dia epoch) em que ela terminou.
+ * Corrida adiantada pela versão anterior (saldo para as despesas dos dias seguintes). Só é lida para
+ * virar abatimento do custo fixo do mês ([GoalAdvance.fromLegacy]). [rideAt]/[platform] identificam a
+ * corrida na jornada (`ShiftTrip.atMillis` + app); [day] = dia de trabalho (dia epoch).
  */
 data class Diversion(
     val rideAt: Long,
@@ -41,34 +41,14 @@ data class GoalDayState(
     val refill: Boolean = false,
 )
 
-/**
- * Adiantamento visto de um dia: [available] = adiantado nos dias anteriores e ainda não usado (no
- * começo do dia); [used] = custos do dia pagos por ele; [diverted] = lucro de corridas do dia que
- * foi adiantado para os próximos dias.
- */
-data class AdvanceDay(
-    val available: Double = 0.0,
-    val used: Double = 0.0,
-    val diverted: Double = 0.0,
-) {
-    /** Saldo que fica para os próximos dias. */
-    val left: Double get() = available - used + diverted
-    /** Nada adiantado nem a usar: as telas não mostram a linha do adiantamento. */
-    val isEmpty: Boolean get() = available < CENT && diverted < CENT
-
-    private companion object { const val CENT = 0.005 }
-}
-
-/** O que fica gravado: corridas adiantadas e o estado da meta do dia de trabalho. */
+/** O que fica gravado: o estado da meta do dia de trabalho (e o saldo antigo, até ser convertido). */
 data class AdvanceBook(
+    /** Saldo da versão anterior, ainda não convertido em abatimento do custo fixo. */
     val diversions: List<Diversion> = emptyList(),
     val state: GoalDayState? = null,
 ) {
     /** Estado do dia [day] (outro dia = começa do zero). */
     fun stateOf(day: Long): GoalDayState = state?.takeIf { it.day == day } ?: GoalDayState(day)
-
-    /** Primeiro dia com corrida adiantada (null = nenhuma). */
-    val firstDay: Long? get() = diversions.minOfOrNull { it.day }
 
     fun encode(): String = buildString {
         append("v1")
@@ -106,14 +86,9 @@ data class AdvanceBook(
     }
 }
 
-/** Um dia do calendário (dia epoch + intervalo em ms) para somar os custos dele. */
-data class DayRange(val day: Long, val from: Long, val to: Long)
-
 object GoalAdvance {
     /** Caiu abaixo da meta: volta a somar no dia até meta × 1,10. */
     const val REFILL = 1.10
-    /** Corrida adiantada há mais que isso sai da conta (o saldo já foi usado ou ficou para trás). */
-    const val KEEP_DAYS = 62L
 
     private const val EPS = 0.005
 
@@ -121,10 +96,10 @@ object GoalAdvance {
     data class Decision(val divert: Boolean, val state: GoalDayState)
 
     /**
-     * A corrida que termina agora vai para o dia ou para o adiantamento?
-     * [netBefore] = lucro líquido do dia antes dela (já com o adiantamento: o que foi adiantado não
-     * conta e o que pagou custos do dia conta); [rideNet] = o que ela deixa ([share]).
-     * - Meta batida ([netBefore] ≥ meta, ou ≥ meta + 10% repondo) → adianta.
+     * A corrida que termina agora vai para o dia ou para o custo fixo do mês?
+     * [netBefore] = lucro líquido do dia antes dela (o que já abateu os fixos não conta); [rideNet] = o
+     * que ela deixa ([share]).
+     * - Meta batida ([netBefore] ≥ meta, ou ≥ meta + 10% repondo) → abate o custo fixo do mês.
      * - Senão soma no dia. Já bateu hoje e caiu abaixo da meta → passa a repor até meta + 10%.
      */
     fun decide(netBefore: Double, rideNet: Double, goal: Double?, state: GoalDayState): Decision {
@@ -139,65 +114,30 @@ object GoalAdvance {
         )
     }
 
-    /** O que a corrida deixa para o dia (ou para o adiantamento): valor − % dos custos fixos. */
+    /** O que a corrida deixa para o dia (ou para os fixos): valor − % dos custos fixos. */
     fun share(price: Double, fixedShare: Double): Double =
         max(0.0, price * (1 - fixedShare.coerceIn(0.0, 1.0)))
 
-    /** Lucro líquido do dia com o adiantamento: tira o que foi adiantado e põe o que pagou custos. */
-    fun net(net: Double, day: AdvanceDay?): Double =
-        if (day == null) net else net - day.diverted + day.used
-
-    /** Só as corridas que ainda estão finalizadas em alguma jornada (cancelada/apagada leva junto). */
-    fun alive(diversions: List<Diversion>, shifts: List<Shift>): List<Diversion> {
-        if (diversions.isEmpty()) return diversions
-        val rides = shifts.flatMap { s -> s.trips.filter { it.finished }.map { it.atMillis to it.platform.name } }.toSet()
-        return diversions.filter { (it.rideAt to it.platform) in rides }
+    /**
+     * Quanto a corrida acima da meta abate do custo fixo: o que ela deixa ([rideNet]), até o que ainda
+     * falta pagar no mês ([left], `FixedToday.leftNow`). 0 = fixos do mês já pagos: soma no dia.
+     */
+    fun toFixed(rideNet: Double, left: Double): Double {
+        val v = min(max(0.0, rideNet), max(0.0, left))
+        return if (v < EPS) 0.0 else v
     }
 
     /**
-     * Adiantamento visto do dia [date]: percorre os dias desde a 1ª corrida adiantada; em cada dia os
-     * custos ([costs], dia epoch → R$; dia sem nada = 0) saem primeiro do saldo, e o que foi
-     * adiantado no dia entra no saldo só para os dias seguintes.
+     * Saldo da versão anterior → abatimento do custo fixo do mês: só as corridas adiantadas nos dias
+     * [from]..[to] (dias epoch do mês em aberto), da mais antiga para a mais nova, até [cap] (o que
+     * falta pagar no mês). As de meses já fechados ficam de fora (o mês já bateu com o total).
      */
-    fun day(diversions: List<Diversion>, date: Long, costs: Map<Long, Double>): AdvanceDay {
-        val byDay = diversions.filter { it.day <= date }.groupBy { it.day }.mapValues { (_, l) -> l.sumOf { it.amount } }
-        val first = byDay.keys.minOrNull() ?: return AdvanceDay()
-        var available = 0.0
-        var d = first
-        while (d < date) {
-            val used = min(available, max(0.0, costs[d] ?: 0.0))
-            available = available - used + (byDay[d] ?: 0.0)
-            d++
+    fun fromLegacy(diversions: List<Diversion>, from: Long, to: Long, cap: Double): List<Diversion> {
+        var left = max(0.0, cap)
+        return diversions.filter { it.day in from..to }.sortedBy { it.rideAt }.mapNotNull { d ->
+            val v = toFixed(d.amount, left)
+            left -= v
+            if (v > 0) d.copy(amount = v) else null
         }
-        val used = min(available, max(0.0, costs[date] ?: 0.0))
-        return AdvanceDay(available, used, byDay[date] ?: 0.0)
     }
-
-    /** Dias anteriores a [date] que entram na conta (desde a 1ª corrida adiantada). */
-    fun daysBefore(book: AdvanceBook, date: Long): List<Long> {
-        val first = book.firstDay ?: return emptyList()
-        return (max(first, date - KEEP_DAYS) until date).toList()
-    }
-
-    /**
-     * Custos (desgaste + fixos + gastos lançados) de cada dia passado, pela mesma conta das telas
-     * ([PeriodMath.totals]). Só jornadas encerradas: a aberta é do dia de trabalho, que não está aqui.
-     */
-    fun pastCosts(
-        days: List<DayRange>,
-        history: List<Shift>,
-        offers: List<OfferRecord>,
-        entries: List<FinanceEntry>,
-        costPerKm: Double,
-        now: Long,
-    ): Map<Long, Double> = days.associate { r ->
-        r.day to PeriodMath.totals(r.from, r.to, null, history, offers, entries, costPerKm, now).cost
-    }
-
-    /** Grava a corrida adiantada (sem repetir a mesma) e tira as muito antigas. */
-    fun add(book: AdvanceBook, d: Diversion, today: Long): AdvanceBook =
-        book.copy(
-            diversions = (book.diversions.filterNot { it.rideAt == d.rideAt && it.platform == d.platform } + d)
-                .filter { it.day >= today - KEEP_DAYS },
-        )
 }
