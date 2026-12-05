@@ -195,7 +195,7 @@ class BubbleStyleTest {
         assertEquals(BubbleLines.DEFAULT, BubbleStyle().lines)
         assertEquals(BubbleLines.DEFAULT, BubbleStyle.decode("v1;bg=FF16404A").lines)
         // Versão antiga com "Líquido" escolhido: o líquido fica no lugar do bruto.
-        assertEquals(listOf(BubbleInfo.NET, BubbleInfo.GOAL), BubbleStyle.decode("v1;value=net").lines.bottom)
+        assertEquals(listOf(BubbleInfo.NET, BubbleInfo.GOAL, null), BubbleStyle.decode("v1;value=net").lines.bottom)
         assertEquals(BubbleLines.DEFAULT, BubbleStyle.decode("v1;value=xyz").lines)
         // Linhas escolhidas: ida e volta; o "value" antigo não manda mais.
         val custom = BubbleStyle(
@@ -203,6 +203,9 @@ class BubbleStyleTest {
         )
         assertEquals(custom, BubbleStyle.decode(custom.encode()))
         assertEquals(custom.lines, BubbleStyle.decode(custom.encode() + ";value=gross").lines)
+        // Linha em branco no meio continua em branco.
+        val gap = BubbleStyle(lines = BubbleLines(listOf(null, null, BubbleInfo.KM), emptyList()))
+        assertEquals(gap, BubbleStyle.decode(gap.encode()))
         // Tudo tirado continua vazio (não volta para o padrão).
         val empty = BubbleStyle(lines = BubbleLines(emptyList(), emptyList()))
         assertEquals(empty, BubbleStyle.decode(empty.encode()))

@@ -20,47 +20,64 @@ class BubbleLinesTest {
 
     @Test fun padrao_igual_ao_de_antes() {
         // Do "M" para fora: custo colado em cima e km acima dele; bruto colado embaixo e a meta abaixo.
-        assertEquals(listOf(BubbleInfo.CAR_COST, BubbleInfo.KM), d.top)
-        assertEquals(listOf(BubbleInfo.GROSS, BubbleInfo.GOAL), d.bottom)
+        assertEquals(listOf(BubbleInfo.CAR_COST, BubbleInfo.KM, null), d.top)
+        assertEquals(listOf(BubbleInfo.GROSS, BubbleInfo.GOAL, null), d.bottom)
         assertTrue(BubbleInfo.ACCEPTANCE in d.available)
         assertTrue(BubbleInfo.CANCELLATION in d.available)
-        assertEquals(listOf(BubbleInfo.NET, BubbleInfo.GOAL), BubbleLines.legacy(showNet = true).bottom)
+        assertEquals(listOf(BubbleInfo.NET, BubbleInfo.GOAL, null), BubbleLines.legacy(showNet = true).bottom)
     }
 
-    @Test fun colocar_no_vazio_vai_para_a_proxima_linha() {
-        val l = d.place(BubbleInfo.ACCEPTANCE, BubbleSide.TOP, 2)
-        assertEquals(listOf(BubbleInfo.CAR_COST, BubbleInfo.KM, BubbleInfo.ACCEPTANCE), l.top)
-        // Lado cheio: item novo não entra num espaço vazio (não há).
-        assertSame(l, l.place(BubbleInfo.RIDES, BubbleSide.TOP, 3))
+    @Test fun cada_linha_e_uma_posicao_e_pode_ficar_em_branco() {
+        // Só a linha de fora em cima e nada embaixo: as outras ficam em branco, sem puxar o item para o "M".
+        val empty = BubbleLines(emptyList(), emptyList())
+        assertTrue(empty.isEmpty)
+        val outer = empty.place(BubbleInfo.ACCEPTANCE, BubbleSide.TOP, 2)
+        assertEquals(listOf(null, null, BubbleInfo.ACCEPTANCE), outer.top)
+        assertEquals(listOf(null, null, null), outer.bottom)
+        // Os dois de cima, embaixo em branco.
+        val two = outer.place(BubbleInfo.KM, BubbleSide.TOP, 0)
+        assertEquals(listOf(BubbleInfo.KM, null, BubbleInfo.ACCEPTANCE), two.top)
+        // Mover para outra linha vazia deixa a de antes em branco; as outras não mudam de lugar.
+        val moved = two.place(BubbleInfo.KM, BubbleSide.BOTTOM, 1)
+        assertEquals(listOf(null, null, BubbleInfo.ACCEPTANCE), moved.top)
+        assertEquals(listOf(null, BubbleInfo.KM, null), moved.bottom)
+        // Tirar um item só esvazia a linha dele.
+        assertEquals(listOf(BubbleInfo.CAR_COST, null, null), d.remove(BubbleInfo.KM).top)
+        assertEquals(listOf(null, BubbleInfo.GOAL, null), d.remove(BubbleInfo.GROSS).bottom)
+        // Fora das 3 linhas não faz nada.
+        assertSame(d, d.place(BubbleInfo.RIDES, BubbleSide.TOP, 3))
     }
 
     @Test fun colocar_no_ocupado_troca_ou_substitui() {
         // Vindo dos disponíveis: substitui e o ocupante volta para os disponíveis.
         val sub = d.place(BubbleInfo.NET, BubbleSide.BOTTOM, 0)
-        assertEquals(listOf(BubbleInfo.NET, BubbleInfo.GOAL), sub.bottom)
+        assertEquals(listOf(BubbleInfo.NET, BubbleInfo.GOAL, null), sub.bottom)
         assertTrue(BubbleInfo.GROSS in sub.available)
         // Vindo de outro espaço: trocam de lugar.
         val swap = d.place(BubbleInfo.KM, BubbleSide.BOTTOM, 0)
-        assertEquals(listOf(BubbleInfo.CAR_COST, BubbleInfo.GROSS), swap.top)
-        assertEquals(listOf(BubbleInfo.KM, BubbleInfo.GOAL), swap.bottom)
-        // Mudar de lado para um espaço vazio: sai de onde estava, sem buraco.
+        assertEquals(listOf(BubbleInfo.CAR_COST, BubbleInfo.GROSS, null), swap.top)
+        assertEquals(listOf(BubbleInfo.KM, BubbleInfo.GOAL, null), swap.bottom)
+        // Mudar de lado para um espaço vazio: a linha de onde saiu fica em branco.
         val moved = d.place(BubbleInfo.CAR_COST, BubbleSide.BOTTOM, 2)
-        assertEquals(listOf(BubbleInfo.KM), moved.top)
+        assertEquals(listOf(null, BubbleInfo.KM, null), moved.top)
         assertEquals(listOf(BubbleInfo.GROSS, BubbleInfo.GOAL, BubbleInfo.CAR_COST), moved.bottom)
         assertSame(d, d.place(BubbleInfo.KM, BubbleSide.TOP, 1))
     }
 
     @Test fun tirar_e_codec() {
-        val l = d.remove(BubbleInfo.KM).remove(BubbleInfo.GOAL)
-        assertEquals(listOf(BubbleInfo.CAR_COST), l.top)
-        assertEquals(listOf(BubbleInfo.GROSS), l.bottom)
+        val l = d.remove(BubbleInfo.KM).remove(BubbleInfo.GROSS)
+        assertEquals(listOf(BubbleInfo.CAR_COST, null, null), l.top)
+        assertEquals(listOf(null, BubbleInfo.GOAL, null), l.bottom)
+        assertEquals(",goal,", l.encode().substringAfter('|'))
         assertEquals(l, BubbleLines.decode(l.encode()))
         assertEquals(d, BubbleLines.decode(d.encode()))
         assertEquals(BubbleLines(emptyList(), emptyList()), BubbleLines.decode("|"))
-        // Repetido, desconhecido e passando de 3: limpos.
-        val messy = BubbleLines.decode("km,km,xyz,cost,goal,net|km,rides")!!
-        assertEquals(listOf(BubbleInfo.KM, BubbleInfo.CAR_COST, BubbleInfo.GOAL), messy.top)
-        assertEquals(listOf(BubbleInfo.RIDES), messy.bottom)
+        // Texto das versões anteriores (sem brancos) lê igual ao de antes.
+        assertEquals(d, BubbleLines.decode("cost,km|gross,goal"))
+        // Repetido e desconhecido viram linha em branco no lugar; passando de 3 é cortado.
+        val messy = BubbleLines.decode("km,km,xyz,cost|km,rides")!!
+        assertEquals(listOf(BubbleInfo.KM, null, null), messy.top)
+        assertEquals(listOf(null, BubbleInfo.RIDES, null), messy.bottom)
         assertNull(BubbleLines.decode(null))
         assertNull(BubbleLines.decode("km,cost"))
     }
@@ -72,10 +89,10 @@ class BubbleLinesTest {
             cancellation = RideRate(9.6, 9, 100), cancellationTone = RateTone.NEAR,
         )
         val (top, bottom) = BubbleTexts.of(d, v)
-        assertEquals(listOf("45,60", "123,4"), top.map { it.text })
-        assertEquals(listOf("210,00", "meta 250"), bottom.map { it.text })
-        assertEquals(BubbleTone.VALUE, bottom[0].tone)
-        assertEquals(BubbleTone.TARGET, bottom[1].tone)
+        assertEquals(listOf("45,60", "123,4", null), top.map { it?.text })
+        assertEquals(listOf("210,00", "meta 250", null), bottom.map { it?.text })
+        assertEquals(BubbleTone.VALUE, bottom[0]!!.tone)
+        assertEquals(BubbleTone.TARGET, bottom[1]!!.tone)
 
         fun one(info: BubbleInfo, lines: BubbleLines = d, values: BubbleValues = v) = BubbleTexts.text(info, lines, values)!!
         assertEquals("aceit. 87%", one(BubbleInfo.ACCEPTANCE).text)
@@ -95,10 +112,10 @@ class BubbleLinesTest {
         assertEquals("líq -5,00", one(BubbleInfo.NET, both).text)
     }
 
-    @Test fun meta_sem_valor_nao_ocupa_linha_e_meta_batida_pinta_de_lilas() {
+    @Test fun meta_sem_valor_deixa_a_linha_em_branco_e_meta_batida_pinta_de_lilas() {
         val lines = BubbleLines(emptyList(), listOf(BubbleInfo.GOAL, BubbleInfo.GROSS))
         val (_, bottom) = BubbleTexts.of(lines, BubbleValues(gross = 100.0, goal = null))
-        assertEquals(listOf("100,00"), bottom.map { it.text })
+        assertEquals(listOf(null, "100,00", null), bottom.map { it?.text })
         // Meta batida: o bruto fica lilás quando o líquido não está nas linhas; com ele, só o líquido.
         val reached = BubbleValues(gross = 300.0, net = 260.0, goal = 250.0, goalReached = true)
         assertEquals(BubbleTone.GOAL_REACHED, BubbleTexts.text(BubbleInfo.GROSS, d, reached)!!.tone)

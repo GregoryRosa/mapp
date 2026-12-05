@@ -22,9 +22,16 @@ import kotlin.math.abs
 /**
  * Editor das linhas em volta do "M" (painel ⚙ do botão), no jeito do Card: os espaços ficam em cima
  * e embaixo de um "M" de exemplo, na mesma posição das linhas de verdade, e os itens disponíveis vêm
- * embaixo. **Toque** num item disponível e depois num espaço; toque num item colocado para tirar; ou
- * **segure e arraste** — de um espaço para outro troca de lugar, de volta para os disponíveis tira.
- * Salva na hora ([onChange]). Só View comum: o painel é uma janela do overlay (sem Compose).
+ * embaixo. **Cada espaço é uma posição**: qualquer um recebe item e os outros podem ficar em branco.
+ * **Toque** num item disponível e depois num espaço; toque num item colocado para tirar (a linha fica
+ * em branco); ou **segure e arraste** — para um espaço vazio muda de lugar, para um ocupado troca, de
+ * volta para os disponíveis tira. Salva na hora ([onChange]). Só View comum: o painel é uma janela do
+ * overlay (sem Compose).
+ *
+ * **Nunca tirar da tela a View que está sob o dedo** (causa do app fechando ao segurar e arrastar, 05/12/2026):
+ * a lista de disponíveis só é refeita fora do toque ([requestRebuild], depois do gesto, pelo `post`).
+ * Refazer no meio do toque fazia o Android cancelar o item tocado, o cancelamento refazia a lista de novo
+ * dentro da primeira reconstrução e o `LinearLayout` ficava com filhos nulos → NullPointerException.
  */
 @SuppressLint("ClickableViewAccessibility")
 internal class BubbleLinesEditor(
@@ -45,6 +52,13 @@ internal class BubbleLinesEditor(
     private var selected: BubbleInfo? = null
     private var drag: Drag? = null
     private var hovered: Slot? = null
+
+    /** Dedo em cima de um item (espaço ou disponível): a lista de disponíveis não é refeita. */
+    private var touching = false
+    /** Itens da lista de disponíveis montada agora (null = ainda não montada) e as Views deles. */
+    private var built: List<BubbleInfo>? = null
+    private val chips = mutableMapOf<BubbleInfo, TextView>()
+    private var rebuildPosted = false
 
     private val slots: Map<Slot, TextView> = BubbleSide.entries.flatMap { side ->
         (0 until BubbleLines.SLOTS).map { i -> Slot(side, i) }
@@ -85,7 +99,7 @@ internal class BubbleLinesEditor(
             addView(text(12f, WHITE).apply { text = "Embaixo do M" }, full(4))
             addView(availableCard, full(10))
             addView(text(11f, SECONDARY).apply {
-                text = "As linhas enchem a partir do M. Aceitação e cancelamento são da Uber (detalhes em Taxas da Uber, abaixo)."
+                text = "Cada linha é uma posição: pode deixar qualquer uma em branco. Aceitação e cancelamento são da Uber (detalhes em Taxas da Uber, abaixo)."
             }, full(6))
         }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         addView(ghost, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -94,7 +108,7 @@ internal class BubbleLinesEditor(
     /** Mostra [l] (estilo salvo, ou depois de "Restaurar padrão"). Ignorado no meio de um arrasto. */
     fun bind(l: BubbleLines) {
         if (drag != null) return
-        if (l == lines && availableBox.childCount > 0) return
+        if (l == lines && built != null) return
         lines = l
         if (selected?.let { it in l } == true) selected = null
         render()
@@ -113,15 +127,12 @@ internal class BubbleLinesEditor(
 
     private fun itemAt(slot: Slot): BubbleInfo? = lines.side(slot.side).getOrNull(slot.index)
 
-    /** Só o próximo espaço vazio de cada lado recebe item (as linhas não têm buracos). */
-    private fun usable(slot: Slot): Boolean = itemAt(slot) != null || slot.index == lines.side(slot.side).size
-
     private fun tapSlot(slot: Slot) {
         val sel = selected
         val occupant = itemAt(slot)
         when {
-            sel != null && usable(slot) -> update(lines.place(sel, slot.side, slot.index))
-            sel == null && occupant != null -> update(lines.remove(occupant))
+            sel != null -> update(lines.place(sel, slot.side, slot.index))
+            occupant != null -> update(lines.remove(occupant))
         }
     }
 
@@ -163,7 +174,7 @@ internal class BubbleLinesEditor(
         ghost.visibility = View.GONE
         val target = slotAt(rawX, rawY)
         when {
-            target != null && usable(target) -> update(lines.place(d.info, target.side, target.index))
+            target != null -> update(lines.place(d.info, target.side, target.index))
             d.from != null && availableCard.isUnder(rawX, rawY) -> update(lines.remove(d.info))
             else -> render()
         }
@@ -206,6 +217,7 @@ internal class BubbleLinesEditor(
                 MotionEvent.ACTION_DOWN -> {
                     downX = e.rawX; downY = e.rawY; lastX = downX; lastY = downY
                     moved = false
+                    touching = true
                     v.postDelayed(press, longPressMs)
                     true
                 }
@@ -221,12 +233,16 @@ internal class BubbleLinesEditor(
                 }
                 MotionEvent.ACTION_UP -> {
                     v.removeCallbacks(press)
+                    touching = false
                     if (drag != null) endDrag(e.rawX, e.rawY) else if (!moved) onTap()
+                    requestRebuild()
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     v.removeCallbacks(press)
+                    touching = false
                     if (drag != null) cancelDrag()
+                    requestRebuild()
                     true
                 }
                 else -> false
@@ -236,30 +252,71 @@ internal class BubbleLinesEditor(
 
     // ------------------------------------------------------------------ desenho
 
+    /** Espaços e cores dos disponíveis na hora; a lista de disponíveis só é refeita fora do toque. */
     private fun render() {
         val dragging = drag
         slots.forEach { (slot, v) ->
             val item = itemAt(slot)
-            val use = usable(slot)
-            v.text = item?.label ?: if (use) "+" else ""
+            v.text = item?.label ?: "+"
             v.setTextColor(if (item != null) WHITE else OUTLINE)
-            val highlight = slot == hovered || (use && (selected != null || dragging != null))
+            v.alpha = if (dragging?.from == slot) DRAGGED_ALPHA else 1f
+            val highlight = slot == hovered || selected != null || dragging != null
             val bg = v.background as GradientDrawable
             bg.setColor(if (item != null) FILLED_BG else EMPTY_BG)
-            bg.setStroke(dp(if (highlight) 2 else 1), if (highlight) SELECTED_BG else if (use) OUTLINE else DIM)
+            bg.setStroke(dp(if (highlight) 2 else 1), if (highlight) SELECTED_BG else OUTLINE)
         }
-        availableBox.removeAllViews()
+        paintChips()
+        requestRebuild()
+    }
+
+    /** Selecionado em verde-água; o que está sendo arrastado fica apagado no lugar. */
+    private fun paintChips() {
+        chips.forEach { (info, chip) ->
+            val on = selected == info
+            chip.setTextColor(if (on) SELECTED_TEXT else WHITE)
+            (chip.background as GradientDrawable).setColor(if (on) SELECTED_BG else CHIP_BG)
+            chip.alpha = if (drag?.info == info) DRAGGED_ALPHA else 1f
+        }
+    }
+
+    /**
+     * Refaz a lista de disponíveis quando ela mudou — **nunca no meio de um toque** (ver a nota da
+     * classe): com o dedo em cima de um item espera o gesto acabar; com o painel aberto vai pelo `post`,
+     * fora do tratamento do toque.
+     */
+    private fun requestRebuild() {
+        if (lines.available == built) return
+        if (!view.isAttachedToWindow) {
+            if (drag == null && !touching) rebuildAvailable()
+            return
+        }
+        if (rebuildPosted) return
+        rebuildPosted = true
+        view.post {
+            rebuildPosted = false
+            if (drag == null && !touching && lines.available != built) rebuildAvailable()
+        }
+    }
+
+    private fun rebuildAvailable() {
         val items = lines.available
+        built = items
+        chips.clear()
+        availableBox.removeAllViews()
         if (items.isEmpty()) {
             availableBox.addView(text(11f, SECONDARY).apply { text = "Todos os itens já estão em volta do M." })
         }
         items.chunked(2).forEach { row ->
             availableBox.addView(LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
-                row.forEachIndexed { i, info -> addView(chip(info), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (i > 0) marginStart = dp(6) }) }
+                row.forEachIndexed { i, info ->
+                    val c = chip(info).also { chips[info] = it }
+                    addView(c, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (i > 0) marginStart = dp(6) })
+                }
                 if (row.size == 1) addView(View(context), LinearLayout.LayoutParams(0, 0, 1f).apply { marginStart = dp(6) })
             }, full(4))
         }
+        paintChips()
     }
 
     private fun slotView(slot: Slot) = TextView(context).apply {
@@ -279,9 +336,8 @@ internal class BubbleLinesEditor(
         gravity = Gravity.CENTER
         minHeight = dp(CHIP_DP)
         setPadding(dp(6), 0, dp(6), 0)
-        val on = selected == info
-        setTextColor(if (on) SELECTED_TEXT else WHITE)
-        background = rounded(if (on) SELECTED_BG else CHIP_BG, 10)
+        setTextColor(WHITE)
+        background = rounded(CHIP_BG, 10)
         tapOrDrag(info = { info }, from = null) { tapChip(info) }
     }
 
@@ -320,10 +376,10 @@ internal class BubbleLinesEditor(
         const val SLOT_DP = 34
         const val CHIP_DP = 38
         const val M_DP = 40
+        const val DRAGGED_ALPHA = 0.35f
         val WHITE = 0xFFFFFFFF.toInt()
         val SECONDARY = 0xFFBDBDBD.toInt()
         val OUTLINE = 0xFF8A8F94.toInt()
-        val DIM = 0xFF3C4043.toInt()
         val EMPTY_BG = 0xFF26282B.toInt()
         val FILLED_BG = 0xFF3C4043.toInt()
         val CHIP_BG = 0xFF3C4043.toInt()
