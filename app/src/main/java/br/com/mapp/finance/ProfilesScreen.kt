@@ -4,6 +4,8 @@ package br.com.mapp.finance
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import android.content.Context
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -65,6 +67,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -213,21 +217,38 @@ private fun ProfileCard(profile: FilterProfile, onActivate: () -> Unit, onEdit: 
  * Editor do perfil em tela cheia, no estilo do print de referência: todo critério é um slider com
  * faixa vermelho/amarelo/verde e entra no semáforo (verde só com tudo verde). Tocar no valor em cima
  * do botão abre o teclado; o slider acompanha o número digitado (e estica a escala se passar da
- * ponta). Critério que o perfil ainda não tinha aparece com a faixa sugerida e vale ao salvar.
+ * ponta). **Tocar no ícone liga/desliga o critério**: desligado sai do semáforo (as duas marcas
+ * null no perfil) e o card recolhe; os valores ficam guardados ([OffRanges]) para quando religar.
+ * Perfil novo começa com todos ligados, na faixa sugerida.
  */
 @Composable
 private fun ProfileEditorDialog(initial: FilterProfile?, onDismiss: () -> Unit, onSave: (FilterProfile) -> Unit) {
+    val ctx = LocalContext.current
     val base = initial ?: FilterProfile(name = "")
     var name by remember { mutableStateOf(base.name) }
+    // Critério desligado volta com os valores de quando foi desligado (OffRanges), senão a faixa sugerida.
     val ranges = remember {
         mutableStateMapOf<FilterCriterion, ThresholdRange>().apply {
-            FilterCriterion.entries.forEach { c -> put(c, c.range(base) ?: c.default) }
+            FilterCriterion.entries.forEach { c -> put(c, c.range(base) ?: OffRanges.get(ctx, base.id, c) ?: c.default) }
+        }
+    }
+    // Ligado = entra no semáforo. Perfil novo: todos ligados; perfil salvo: os que ele tem.
+    val enabled = remember {
+        mutableStateMapOf<FilterCriterion, Boolean>().apply {
+            FilterCriterion.entries.forEach { c -> put(c, initial == null || c.range(base) != null) }
         }
     }
 
-    fun save() = onSave(
-        FilterCriterion.entries.fold(base.copy(name = name.trim())) { p, c -> c.apply(p, ranges[c]) },
-    )
+    fun save() {
+        if (base.id != 0L) {
+            FilterCriterion.entries.forEach { c -> OffRanges.put(ctx, base.id, c, ranges[c].takeIf { enabled[c] != true }) }
+        }
+        onSave(
+            FilterCriterion.entries.fold(base.copy(name = name.trim())) { p, c ->
+                c.apply(p, ranges[c].takeIf { enabled[c] == true })
+            },
+        )
+    }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         // Diálogo não herda a cor do texto da tela: sem isso títulos e ícones saíam pretos no fundo escuro.
@@ -259,21 +280,55 @@ private fun ProfileEditorDialog(initial: FilterProfile?, onDismiss: () -> Unit, 
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Text(
-                            "Defina o que é corrida boa pra você. Todos os itens entram no semáforo: " +
-                                "verde só com tudo verde. Toque no valor para digitar.",
+                            "Defina o que é corrida boa pra você. Toque no ícone para ligar ou desligar " +
+                                "cada item: só os ligados entram no semáforo (verde só com todos verdes). " +
+                                "Toque no valor para digitar.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MappColors.TextDim,
                         )
+                        if (enabled.values.none { it }) {
+                            Text(
+                                "Nenhum item ligado: toda corrida fica verde (só zona perigosa deixa vermelho).",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MappColors.Warn,
+                            )
+                        }
                         FilterCriterion.entries.forEach { c ->
                             // A mudança é aplicada sobre a faixa atual do mapa (nunca sobre uma cópia
                             // guardada pela tela): mexer num botão não volta o outro para o valor antigo.
-                            CriterionCard(c, ranges.getValue(c)) { change -> ranges[c] = change(ranges.getValue(c)) }
+                            CriterionCard(
+                                c, ranges.getValue(c), enabled.getValue(c),
+                                onToggle = { enabled[c] = !enabled.getValue(c) },
+                            ) { change -> ranges[c] = change(ranges.getValue(c)) }
                         }
                         Spacer(Modifier.height(24.dp))
                     }
                 }
             }
         }
+    }
+}
+
+/**
+ * Valores de cada critério desligado, por perfil (só no aparelho): religar o critério volta com a
+ * faixa que ele tinha, não com a sugerida. "low;high" em SharedPreferences.
+ */
+private object OffRanges {
+    private const val FILE = "mapp_profile_off_ranges"
+
+    private fun key(profileId: Long, c: FilterCriterion) = "$profileId.${c.name}"
+
+    fun get(ctx: Context, profileId: Long, c: FilterCriterion): ThresholdRange? {
+        if (profileId == 0L) return null
+        val parts = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).getString(key(profileId, c), null)
+            ?.split(';')?.mapNotNull { it.toDoubleOrNull() } ?: return null
+        return if (parts.size == 2) ThresholdRange(parts[0], parts[1]) else null
+    }
+
+    fun put(ctx: Context, profileId: Long, c: FilterCriterion, r: ThresholdRange?) {
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().apply {
+            if (r == null) remove(key(profileId, c)) else putString(key(profileId, c), "${r.low};${r.high}")
+        }.apply()
     }
 }
 
@@ -309,6 +364,8 @@ private fun FilterCriterion.segmentColors(): List<Color> =
 private fun CriterionCard(
     criterion: FilterCriterion,
     range: ThresholdRange,
+    enabled: Boolean,
+    onToggle: () -> Unit,
     onChange: ((ThresholdRange) -> ThresholdRange) -> Unit,
 ) {
     // A escala cresce para caber o que foi digitado (o slider acompanha) e não encolhe de volta.
@@ -319,48 +376,70 @@ private fun CriterionCard(
 
     GlassCard(padding = PaddingValues(start = 16.dp, top = 14.dp, end = 16.dp, bottom = 14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            // Tocar no ícone liga/desliga o critério: aceso = entra no semáforo; apagado = fora.
+            val shape = RoundedCornerShape(12.dp)
             Box(
-                Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(Color(0x22FFFFFF)),
+                Modifier.size(44.dp).clip(shape)
+                    .background(if (enabled) MappColors.Teal.copy(alpha = 0.22f) else Color.Transparent)
+                    .border(1.5.dp, if (enabled) MappColors.Teal else MappColors.Border, shape)
+                    .clickable(
+                        role = Role.Switch,
+                        onClickLabel = if (enabled) "Desligar ${criterion.title}" else "Ligar ${criterion.title}",
+                        onClick = onToggle,
+                    ),
                 contentAlignment = Alignment.Center,
-            ) { Icon(criterion.icon(), contentDescription = null, tint = MappColors.Text) }
+            ) {
+                Icon(
+                    criterion.icon(),
+                    contentDescription = criterion.title + if (enabled) " ligado" else " desligado",
+                    tint = if (enabled) MappColors.Teal else MappColors.TextDim.copy(alpha = 0.6f),
+                )
+            }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     criterion.title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = MappColors.Text,
+                    color = if (enabled) MappColors.Text else MappColors.TextDim,
                 )
-                criterion.hint()?.let { hint ->
-                    Text(hint, style = MaterialTheme.typography.bodySmall, color = MappColors.TextDim)
+                if (!enabled) {
+                    Text("Desligado · fora do semáforo", style = MaterialTheme.typography.bodySmall, color = MappColors.TextDim)
+                } else {
+                    criterion.hint()?.let { hint ->
+                        Text(hint, style = MaterialTheme.typography.bodySmall, color = MappColors.TextDim)
+                    }
                 }
             }
         }
-        Spacer(Modifier.height(10.dp))
-        ThumbLabels(fractions = values.map { scale.fraction(it).toFloat() }, thumbRadius = THUMB_RADIUS) {
-            values.forEachIndexed { i, v ->
-                Text(
-                    criterion.format(v),
-                    color = colors[i],
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { typing = i }
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                )
+        // Desligado: card recolhido, só o título (os valores continuam guardados para religar).
+        if (enabled) {
+            Spacer(Modifier.height(10.dp))
+            ThumbLabels(fractions = values.map { scale.fraction(it).toFloat() }, thumbRadius = THUMB_RADIUS) {
+                values.forEachIndexed { i, v ->
+                    Text(
+                        criterion.format(v),
+                        color = colors[i],
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { typing = i }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                    )
+                }
             }
+            // Arrastar: só o botão tocado anda (para em cima do outro, sem empurrar).
+            ThresholdTrack(criterion, scale, values, onValue = { i, v -> onChange { it.dragged(i, v) } })
+            Spacer(Modifier.height(6.dp))
+            Text(
+                caption(criterion, range),
+                Modifier.fillMaxWidth(),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MappColors.TextDim,
+                textAlign = TextAlign.Center,
+            )
         }
-        // Arrastar: só o botão tocado anda (para em cima do outro, sem empurrar).
-        ThresholdTrack(criterion, scale, values, onValue = { i, v -> onChange { it.dragged(i, v) } })
-        Spacer(Modifier.height(6.dp))
-        Text(
-            caption(criterion, range),
-            Modifier.fillMaxWidth(),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MappColors.TextDim,
-            textAlign = TextAlign.Center,
-        )
     }
 
     typing?.let { i ->
