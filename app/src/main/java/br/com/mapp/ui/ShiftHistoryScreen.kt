@@ -52,6 +52,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import br.com.mapp.MappApp
 import br.com.mapp.core.model.VehicleCostConfig
 import br.com.mapp.core.shift.CategoryShare
+import br.com.mapp.core.shift.PeriodTotals
 import br.com.mapp.core.shift.Shift
 import br.com.mapp.core.shift.ShiftMath
 import br.com.mapp.core.shift.ShiftSummary
@@ -61,6 +62,7 @@ import br.com.mapp.finance.GreenSignal
 import br.com.mapp.finance.RedSignal
 import br.com.mapp.finance.ReportMath
 import br.com.mapp.finance.rememberNow
+import br.com.mapp.finance.rememberPeriodsTotals
 import br.com.mapp.overlay.ShiftTracker
 import br.com.mapp.overlay.TripLog
 import kotlinx.coroutines.CancellationException
@@ -97,14 +99,15 @@ fun ShiftHistoryScreen(onBack: () -> Unit) {
     val today = LocalDate.now(zone)
     val rows = shifts.map { it to ShiftMath.summary(it, cost.costPerKm, now, cost.fixedShare) }
     val openRow = openShift?.let { it to ShiftMath.summary(it, cost.costPerKm, now, cost.fixedShare) }
-    val all = listOfNotNull(openRow) + rows
-    fun dateOf(s: Shift): LocalDate = Instant.ofEpochMilli(s.startedAt).atZone(zone).toLocalDate()
+    // Cartões do topo = a MESMA conta do ícone "M" e de Financeiro (PeriodMath.totals): jornadas +
+    // ganho extra da Uber e lançamentos + corridas aceitas fora de jornada. Antes só somava as jornadas
+    // e o ganho, o R$/km e o R$/h ficavam diferentes do "M" quando havia ganho extra no dia.
     // "Hoje" = dia de trabalho: jornada aberta que passou da meia-noite continua no dia em que começou.
     val workDay = ReportMath.workDay(openShift?.startedAt, now, zone)
-    val todayList = all.filter { it.first.startedAt in workDay }.map { it.second }
-    val week = all.filter { !dateOf(it.first).isBefore(today.minusDays(6)) }.map { it.second }
-    val month = all.filter { dateOf(it.first).let { d -> d.year == today.year && d.month == today.month } }
-        .map { it.second }
+    val periods = remember(workDay, today) {
+        listOf(workDay, ReportMath.lastDays(7, now, zone), ReportMath.month(today, zone))
+    }
+    val (todayTotals, week, month) = rememberPeriodsTotals(periods, now)
 
     Scaffold(
         topBar = {
@@ -127,7 +130,7 @@ fun ShiftHistoryScreen(onBack: () -> Unit) {
             item {
                 TotalCard(
                     title = "Jornada do dia",
-                    list = todayList,
+                    totals = todayTotals,
                     status = openShift?.let { "● Em andamento desde ${HOUR.format(Instant.ofEpochMilli(it.startedAt).atZone(zone))}" },
                     empty = "Nenhuma jornada hoje. Toque ▶ no ícone \"M\" ao começar a rodar.",
                 )
@@ -200,15 +203,15 @@ internal suspend fun fillShiftCategories(ctx: Context) {
 private const val FILL_DAYS = 62L
 
 @Composable
-private fun TotalCard(title: String, list: List<ShiftSummary>, status: String? = null, empty: String = "Sem jornadas no período.") {
+private fun TotalCard(title: String, totals: PeriodTotals, status: String? = null, empty: String = "Sem jornadas no período.") {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    if (list.isNotEmpty()) {
+                    if (totals.shifts > 0) {
                         Text(
-                            " · ${list.size} jornada${if (list.size == 1) "" else "s"}",
+                            " · ${totals.shifts} jornada${if (totals.shifts == 1) "" else "s"}",
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -216,14 +219,46 @@ private fun TotalCard(title: String, list: List<ShiftSummary>, status: String? =
                 }
                 status?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = GreenSignal) }
             }
-            if (list.isEmpty()) {
+            if (totals.isEmpty) {
                 Text(empty, style = MaterialTheme.typography.bodySmall)
             } else {
-                SummaryBlock(ShiftMath.combine(list))
+                SummaryBlock(periodSummary(totals))
+                periodNote(totals)?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
     }
 }
+
+/**
+ * Totais do período no formato da grade da jornada: Ganho = bruto (corridas + ganho extra/lançado),
+ * Custo = custo do carro + gastos lançados, Lucro = líquido — os mesmos números de Financeiro e do "M".
+ */
+private fun periodSummary(t: PeriodTotals): ShiftSummary = ShiftSummary(
+    hours = t.hours,
+    trips = t.rides,
+    revenue = t.gross,
+    totalKm = t.km,
+    kmWithTrip = t.kmWithTrip,
+    kmWithoutTrip = t.kmWithoutTrip,
+    cost = t.cost,
+    profit = t.net,
+    perKm = t.perKm,
+    perHour = t.perHour,
+    avgTripKm = t.avgTripKm,
+    categories = t.categories,
+    pendingTrips = t.pendingRides,
+    fixedCost = t.fixedCost,
+)
+
+/** O que entra além das corridas das jornadas (para conferir com o "M"); null = nada a mais. */
+private fun periodNote(t: PeriodTotals): String? = buildList {
+    if (t.manualIncome > 0.005) add("Ganho inclui ${ShiftMath.money(t.manualIncome)} de ganho extra/lançado")
+    if (t.expenses > 0.005) {
+        add("Custo = carro ${ShiftMath.money(t.carCost)} + gastos lançados ${ShiftMath.money(t.expenses)}")
+    }
+}.takeIf { it.isNotEmpty() }?.joinToString(" · ")
 
 @Composable
 private fun ShiftRow(shift: Shift, s: ShiftSummary, zone: ZoneId, onDelete: () -> Unit) {
