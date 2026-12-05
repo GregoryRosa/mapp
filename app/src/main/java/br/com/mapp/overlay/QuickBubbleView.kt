@@ -1452,11 +1452,11 @@ class QuickBubbleView(
             cancellationTone = RideRates.cancellationTone(cancellation, OverlayPrefs.cancelMax(context)),
         )
         val (top, bottom) = BubbleTexts.of(shown.lines, values)
+        // Cada linha é uma posição fixa: espaço vazio (ou sem valor) fica em branco, sem puxar as de fora.
         fun keep(t: BubbleText) = hasDay || t.info in RATE_INFOS
-        fun fill(labels: List<OutlineLabel>, texts: List<BubbleText>) {
-            val shownTexts = texts.filter(::keep)
+        fun fill(labels: List<OutlineLabel>, texts: List<BubbleText?>) {
             labels.forEachIndexed { i, label ->
-                val t = shownTexts.getOrNull(i)
+                val t = texts.getOrNull(i)?.takeIf(::keep)
                 label.visibility = if (t != null) View.VISIBLE else View.GONE
                 if (t != null) {
                     label.text = t.text
