@@ -523,7 +523,7 @@ class QuickBubbleView(
     /** Anel mais de fora: custo fixo do dia (mostrar, cores, giro e som quando completa). */
     private val fixedBox = section("ANEL MAIS DE FORA · CUSTO FIXO DO DIA").apply {
         addView(text(11f, color = SECONDARY).apply {
-            text = "Enche com o custo fixo que o dia já descontou (% das corridas + lucro acima da meta). " +
+            text = "Enche com o custo fixo que o dia já descontou (% das corridas + lucro acima da meta da semana). " +
                 "Meta de hoje = o que falta pagar no mês ÷ dias rodados que faltam."
         }, fullWidth(2))
         addView(LinearLayout(context).apply {
