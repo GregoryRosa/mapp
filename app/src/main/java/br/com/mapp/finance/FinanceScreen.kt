@@ -74,6 +74,7 @@ import br.com.mapp.overlay.OverlayPrefs
 import br.com.mapp.overlay.ShiftTracker
 import br.com.mapp.MappApp
 import br.com.mapp.core.model.Platform
+import br.com.mapp.core.model.VehicleCostConfig
 import br.com.mapp.core.repo.EntryKind
 import br.com.mapp.core.repo.FinanceEntry
 import br.com.mapp.core.earnings.UberExtra
@@ -81,7 +82,9 @@ import br.com.mapp.core.goal.GoalForecast
 import br.com.mapp.core.goal.GoalPace
 import br.com.mapp.core.goal.GoalPlan
 import br.com.mapp.core.goal.WeekGoals
+import br.com.mapp.core.goal.PaceFixed
 import br.com.mapp.core.goal.WorkDays
+import br.com.mapp.core.shift.FixedPlan
 import br.com.mapp.core.repo.Goals
 import br.com.mapp.core.shift.CostSplit
 import br.com.mapp.core.shift.PeriodTotals
@@ -195,16 +198,35 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
     val workingToday = openShift != null || todayDate in workedDays || todayTotals.rides > 0
     val weight = { d: LocalDate -> GoalPlan.weight(goals, d) }
     val worked = { d: LocalDate -> d in workedDays }
+    // Custos fixos: o ritmo é medido antes deles e o fixo do mês entra uma vez só — o lucro acima da meta
+    // do dia que abateu o fixo (GoalAdvance) não pode puxar a média dos dias seguintes para baixo.
+    val costCfg by remember { repos.vehicle.config() }.collectAsStateWithLifecycle(VehicleCostConfig())
+    val fixedLeft = if (costCfg.hasFixed && YearMonth.from(todayDate) == yearMonth) {
+        val since = costCfg.ledger.since ?: FixedPlan.startDate(shiftHistory, openShift, now, zone)
+        val target = FixedPlan.monthTarget(costCfg.fixedMonthTotal, yearMonth, since)
+        Triple(target, (target - monthTotals.fixedCost).coerceAtLeast(0.0),
+            FixedPlan.monthTarget(costCfg.fixedMonthTotal, yearMonth.plusMonths(1), since))
+    } else {
+        null
+    }
+    val paceFixed = { paid: Double ->
+        fixedLeft?.let { (target, left, next) ->
+            PaceFixed(paid, todayTotals.fixedCost, left, target, next, dayGoal = { d -> GoalPlan.dayGoal(goals, d) })
+        }
+    }
     val weekForecast = weekProgress?.let {
         GoalPace.forecast(
             it.goal, weekTotals.net, todayTotals.net, GoalPlan.weekDays(monday), todayDate, weight, worked, workingToday, habit,
+            paceFixed(weekTotals.fixedCost), weekTotals.gross, todayTotals.gross,
         )
     }
     val monthForecast = monthProgress?.let {
         GoalPace.forecast(
             it.goal, monthTotals.net, todayTotals.net, GoalPlan.daysOf(yearMonth), todayDate, weight, worked, workingToday, habit,
+            paceFixed(monthTotals.fixedCost), monthTotals.gross, todayTotals.gross,
         )
     }
+    val fixedToPay = fixedLeft?.second ?: 0.0
     val monthCosts = remember(monthTotals) { CostSplit.breakdown(monthTotals) }
     // Meses fechados (dia 1 ao último dia), do mais recente para trás; só os que tiveram movimento.
     val closedPeriods = remember(month) { ReportMath.closedMonths(CLOSED_MONTHS, month.from + 1, zone) }
@@ -248,7 +270,7 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
                     totals = weekTotals,
                     goal = weekProgress,
                     goalHint = true,
-                    forecast = weekForecast?.let { forecastText(it, todayDate, "a semana", "da semana") },
+                    forecast = weekForecast?.let { forecastText(it, todayDate, "a semana", "da semana", fixedToPay) },
                     noGoalText = "Sem meta da semana: defina a meta mensal na bandeira (ela é dividida pelas semanas).",
                 )
             }
@@ -259,7 +281,7 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
                     totals = monthTotals,
                     goal = monthProgress,
                     goalHint = true,
-                    forecast = monthForecast?.let { forecastText(it, todayDate, "o mês", "do mês") },
+                    forecast = monthForecast?.let { forecastText(it, todayDate, "o mês", "do mês", fixedToPay) },
                     footer = {
                         if (!monthCosts.isEmpty) {
                             HorizontalDivider(Modifier.padding(vertical = 4.dp))
@@ -421,42 +443,67 @@ private fun dayTitle(date: LocalDate, today: LocalDate): String {
 
 /**
  * Previsão da meta no ritmo atual, para o card do período ([period] = "o mês" / "a semana", [ofPeriod] =
- * "do mês" / "da semana"). Ritmo = lucro médio por dia rodado; os dias que faltam, pelo costume.
+ * "do mês" / "da semana"). Ritmo por dia rodado: bruto e lucro (já tirando a parte justa do custo fixo);
+ * os dias que faltam, pelo costume. [fixedLeft] = custo fixo do mês que ainda falta pagar.
  * null = meta já batida (o card já diz).
  */
-private fun forecastText(f: GoalForecast, today: LocalDate, period: String, ofPeriod: String): String? = when (f) {
+private fun forecastText(
+    f: GoalForecast,
+    today: LocalDate,
+    period: String,
+    ofPeriod: String,
+    fixedLeft: Double,
+): String? = when (f) {
     GoalForecast.Reached -> null
     GoalForecast.NoPace -> "Ainda sem lucro neste período para calcular o ritmo."
     is GoalForecast.ReachOn -> {
-        val pace = "No ritmo atual (lucro médio de ${Format.brl(f.perDay)} por dia rodado, ${daysText(f.workedDays)})"
+        val pace = paceText(f.workedDays, f.grossPerDay, f.perDay, f.fixedPerDay)
         when (f.date) {
-            today -> "📈 $pace, você bate a meta hoje."
-            today.plusDays(1) -> "📈 $pace, você bate a meta amanhã (${shortDate(f.date)})."
-            else -> "📈 $pace, você bate a meta no dia ${shortDate(f.date)}."
+            today -> "📈 $pace Nesse ritmo você bate a meta hoje."
+            today.plusDays(1) -> "📈 $pace Nesse ritmo você bate a meta amanhã (${shortDate(f.date)})."
+            else -> "📈 $pace Nesse ritmo você bate a meta no dia ${shortDate(f.date)}."
         }
     }
     is GoalForecast.Short -> buildString {
-        append("📉 No ritmo atual (lucro médio de ${Format.brl(f.perDay)} por dia rodado, ${daysText(f.workedDays)}), ")
-        append("não bate: fecha $period com ~${Format.brl(f.projected)}, faltando ${Format.brl(f.missing)}.")
+        append("📉 ${paceText(f.workedDays, f.grossPerDay, f.perDay, f.fixedPerDay)} ")
+        append("Nesse ritmo não bate: fecha $period com ~${Format.brl(f.projected)}, faltando ${Format.brl(f.missing)}.")
         val need = f.neededPerDay
         if (need != null) {
             val habit = f.habit
+            val gross = f.neededGrossPerDay
+            val amount = if (gross != null) "~${Format.brl(gross)} de bruto (lucro ~${Format.brl(need)})" else Format.brl(need)
             append(
                 when {
-                    !habit.fromHistory && f.daysLeft == 1 -> " Para bater, precisa de ${Format.brl(need)} hoje."
+                    !habit.fromHistory && f.daysLeft == 1 -> " Para bater, precisa de $amount hoje."
                     !habit.fromHistory ->
-                        " Para bater, precisa de ${Format.brl(need)} por dia nos ${f.daysLeft} dias que restam " +
+                        " Para bater, precisa de $amount por dia nos ${f.daysLeft} dias que restam " +
                             "(contando hoje e rodando todos — ainda pouco histórico para saber suas folgas)."
                     f.daysLeft == 1 ->
-                        " Para bater, precisa de ${Format.brl(need)} no ~1 dia que você costuma rodar até o fim $ofPeriod " +
+                        " Para bater, precisa de $amount no ~1 dia que você costuma rodar até o fim $ofPeriod " +
                             "(você roda ~${Math.round(habit.daysPerWeek).coerceAtLeast(1)} dias por semana)."
                     else ->
-                        " Para bater, precisa de ${Format.brl(need)} por dia rodado nos ~${f.daysLeft} dias que você costuma " +
+                        " Para bater, precisa de $amount por dia rodado nos ~${f.daysLeft} dias que você costuma " +
                             "rodar até o fim $ofPeriod, contando hoje (você roda ~${Math.round(habit.daysPerWeek).coerceAtLeast(1)} dias por semana)."
                 }
             )
         }
+        if (fixedLeft >= 0.005) {
+            append(
+                " Ainda faltam ${Format.brl(fixedLeft)} de custo fixo do mês: até ele acabar, o lucro acima da " +
+                    "meta do dia vai para ele."
+            )
+        }
     }
+}
+
+/**
+ * "Por dia rodado (5 dias): bruto R$ 406,34 e lucro ~R$ 293,33 (já tirando desgaste e ~R$ 66,67 de custo
+ * fixo)." Lucro = antes dos fixos − a parte justa deles (total do mês ÷ dias rodados do mês).
+ */
+private fun paceText(workedDays: Int, grossPerDay: Double?, perDay: Double, fixedPerDay: Double): String {
+    val profit = if (grossPerDay != null) "bruto ${Format.brl(grossPerDay)} e lucro ~${Format.brl(perDay)}" else "lucro ~${Format.brl(perDay)}"
+    val fixed = if (fixedPerDay >= 0.005) " (já tirando desgaste e ~${Format.brl(fixedPerDay)} de custo fixo)" else ""
+    return "Por dia rodado (${daysText(workedDays)}): $profit$fixed."
 }
 
 /** "1 dia" / "4 dias". */
