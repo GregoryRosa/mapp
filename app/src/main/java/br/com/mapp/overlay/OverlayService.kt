@@ -599,7 +599,7 @@ class OverlayService : LifecycleService() {
                     // mais — `Routines.factor`), ou a do dia da semana, sem mensal.
                     val date = ReportMath.dateOf(p.from)
                     val profile = RoutineStore.profile(d.history, cost.costPerKm, routine, date, java.time.ZoneId.systemDefault(), now)
-                    val goal = GoalPlan.dayGoal(d.goals, date, Routines.factor(routine, profile))
+                    val goal = GoalPlan.dayGoal(d.goals, date, Routines.factor(routine, profile), Routines.chance(routine, profile))
                     DayContext(
                         p, workDay, d.offers, d.entries, cost, goal, fixedDayGoal(cost, d.history, d.current, now),
                         commonHours = profile.common?.hours?.takeIf { it > 0 },
@@ -641,8 +641,9 @@ class OverlayService : LifecycleService() {
                     val zone = java.time.ZoneId.systemDefault()
                     val now = System.currentTimeMillis()
                     val today = java.time.LocalDate.now(zone)
-                    val factor = Routines.factor(routine, RoutineStore.profile(history, cost.costPerKm, routine, today, zone, now))
-                    WeekContext(w, monday.toEpochDay(), offers, entries, cost, GoalPlan.weekGoal(goals, monday, factor)?.amount)
+                    val profile = RoutineStore.profile(history, cost.costPerKm, routine, today, zone, now)
+                    val goal = GoalPlan.weekGoal(goals, monday, Routines.factor(routine, profile), Routines.chance(routine, profile))
+                    WeekContext(w, monday.toEpochDay(), offers, entries, cost, goal?.amount)
                 }
             }.collect { weekContext = it }
         }

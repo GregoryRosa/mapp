@@ -200,7 +200,9 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
         RoutineStore.profile(shiftHistory, costCfg.costPerKm, routine, todayDate, zone, now)
     }
     val factor = remember(routine, profile) { Routines.factor(routine, profile) }
-    val weekGoal = remember(goals, monday, factor) { GoalPlan.weekGoal(goals, monday, factor) }
+    // A meta mensal vai só para os dias que você costuma rodar (pela chance de rodar em cada um).
+    val chance = remember(routine, profile) { Routines.chance(routine, profile) }
+    val weekGoal = remember(goals, monday, factor, chance) { GoalPlan.weekGoal(goals, monday, factor, chance) }
     val weekProgress = ReportMath.goalProgress(weekTotals.net, weekGoal?.amount)
     val monthProgress = ReportMath.goalProgress(monthTotals.net, goals.monthly)
     // Em que dia bate a meta no ritmo atual (ou quanto fica faltando). Ritmo = lucro por DIA RODADO
@@ -228,7 +230,7 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
         fixedLeft?.let { (target, left, next) ->
             PaceFixed(
                 paid, todayTotals.fixedCost, left, target, next,
-                weekGoal = { m -> GoalPlan.weekGoal(goals, m, factor)?.amount }, weekNet = weekTotals.net,
+                weekGoal = { m -> GoalPlan.weekGoal(goals, m, factor, chance)?.amount }, weekNet = weekTotals.net,
             )
         }
     }
@@ -276,7 +278,7 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
                     subtitle = null,
                     totals = dayTotals,
                     // Com meta mensal, a parte dela no dia (igual à semana); sem ela, a meta do dia.
-                    goal = ReportMath.goalProgress(dayTotals.net, GoalPlan.dayGoal(goals, date, factor)),
+                    goal = ReportMath.goalProgress(dayTotals.net, GoalPlan.dayGoal(goals, date, factor, chance)),
                     goalExtraLine = true,
                     goalHint = true,
                     titleActions = {
@@ -384,6 +386,7 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
             profile = profile,
             offDays = monthOffDays,
             factor = factor,
+            chance = chance,
             today = todayDate,
             onRoutine = { RoutineStore.set(ctx, it) },
             onDismiss = onGoalsDone,
@@ -1125,6 +1128,7 @@ private fun GoalsDialog(
     profile: RoutineProfile,
     offDays: Double,
     factor: (LocalDate) -> Double,
+    chance: (LocalDate) -> Double,
     today: LocalDate,
     onRoutine: (Routine) -> Unit,
     onDismiss: () -> Unit,
@@ -1134,7 +1138,8 @@ private fun GoalsDialog(
     val valid = isBlankOrNumber(monthly)
     // Só a meta mensal: o MApp divide sozinho pelos dias (folga do outro emprego pesa mais).
     val monthlyPreview = Goals(monthly = Format.parse(monthly)?.takeIf { it > 0 })
-    val slices = remember(monthlyPreview, month, factor) { GoalPlan.monthWeeks(monthlyPreview, month, factor) }
+    val slices = remember(monthlyPreview, month, factor, chance) { GoalPlan.monthWeeks(monthlyPreview, month, factor, chance) }
+    val unit = remember(monthlyPreview, month, factor, chance) { GoalPlan.unitGoal(monthlyPreview, month, factor, chance) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Metas de lucro") },
@@ -1176,12 +1181,18 @@ private fun GoalsDialog(
                         }
                     }
                     Text(
-                        "O MApp divide sozinho pelos dias do mês. " +
-                            (if (routine.otherJob && profile.offFactor > 1.0) {
-                                "Folga do outro emprego vale ~${"%.1f".format(profile.offFactor).replace('.', ',')} dias comuns. "
-                            } else {
-                                ""
-                            }) + "Semana que vira o mês soma a parte de cada mês. A meta de cada dia (seção Hoje " +
+                        "O MApp divide sozinho só pelos dias que você costuma rodar (pelas últimas 8 semanas)" +
+                            (if (routine.otherJob) " e pelas folgas marcadas, pela chance de rodar nelas" else "") +
+                            ". " +
+                            (unit?.let { u ->
+                                "Meta de cada dia rodado: ~${Format.brlWhole(u)}" +
+                                    (if (routine.otherJob && profile.offFactor > 1.0) {
+                                        " no dia comum e ~${Format.brlWhole(u * profile.offFactor)} na folga do outro emprego"
+                                    } else {
+                                        ""
+                                    }) + ". "
+                            } ?: "") +
+                            "Semana que vira o mês soma a parte de cada mês. A meta de cada dia (seção Hoje " +
                             "e anel do ícone M) sai daqui do mesmo jeito.",
                         style = MaterialTheme.typography.bodySmall,
                     )

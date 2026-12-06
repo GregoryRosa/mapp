@@ -54,6 +54,8 @@ data class RoutineProfile(
     val off: TypicalDay?,
     val offWorkRate: Double,
     val offFactor: Double,
+    /** Costume de rodar em cada dia da semana (só dias comuns, sem as folgas marcadas). */
+    val habit: WorkHabit = WorkHabit.EVERY_DAY,
 ) {
     companion object {
         val EMPTY = RoutineProfile(null, null, 1.0, 1.0)
@@ -85,7 +87,8 @@ object Routines {
      * folgas marcadas. [worked] = dias rodados (`WorkDays.of`), para a chance de rodar numa folga.
      */
     fun profile(days: List<WorkedDay>, routine: Routine, today: LocalDate, worked: Set<LocalDate>): RoutineProfile {
-        if (!routine.otherJob) return RoutineProfile(TypicalDays.of(days), null, 1.0, 1.0)
+        val habit = WorkDays.habit(worked, today, routine::isOff)
+        if (!routine.otherJob) return RoutineProfile(TypicalDays.of(days), null, 1.0, 1.0, habit)
         val common = TypicalDays.of(days.filter { !routine.isOff(it.date) })
         val off = TypicalDays.of(days.filter { routine.isOff(it.date) }, MIN_OFF_DAYS)
         val pastOff = routine.offDays.filter { it < today && it >= today.minusDays(TypicalDays.WINDOW_DAYS) }
@@ -95,13 +98,21 @@ object Routines {
         } else {
             1.0
         }
-        return RoutineProfile(common, off, rate, factor)
+        return RoutineProfile(common, off, rate, factor, habit)
     }
 
     /** Peso de cada dia na divisão da meta: folga marcada = [RoutineProfile.offFactor], dia comum = 1. */
     fun factor(routine: Routine, profile: RoutineProfile): (LocalDate) -> Double =
         if (!routine.otherJob || profile.offFactor <= 1.0) GoalPlan.NO_FACTOR
         else { d -> if (routine.isOff(d)) profile.offFactor else 1.0 }
+
+    /**
+     * Chance de rodar em cada dia, para dividir a meta mensal só pelos dias que costuma rodar: folga
+     * marcada = [RoutineProfile.offWorkRate]; dia comum = o costume do dia da semana ([RoutineProfile.habit];
+     * pouco histórico = todo dia).
+     */
+    fun chance(routine: Routine, profile: RoutineProfile): (LocalDate) -> Double =
+        { d -> if (routine.isOff(d)) profile.offWorkRate else profile.habit.chance(d) }
 
     /**
      * Perguntar agora "Hoje foi folga do outro emprego?": outro emprego, pergunta ligada, [day] não

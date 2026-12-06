@@ -5,9 +5,11 @@ import br.com.mapp.core.goal.GoalPace
 import br.com.mapp.core.goal.GoalPlan
 import br.com.mapp.core.goal.Routine
 import br.com.mapp.core.goal.RoutineOutlook
+import br.com.mapp.core.goal.RoutineProfile
 import br.com.mapp.core.goal.Routines
 import br.com.mapp.core.goal.TypicalDay
 import br.com.mapp.core.goal.TypicalDays
+import br.com.mapp.core.goal.WorkHabit
 import br.com.mapp.core.goal.WorkedDay
 import br.com.mapp.core.repo.Goals
 import org.junit.Assert.assertEquals
@@ -15,6 +17,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
 
@@ -102,5 +105,25 @@ class RoutineTest {
         assertFalse(Routines.shouldAsk(r.withOff(dec(7), true), dec(7), 10.0, 6.0, null)) // já é folga
         assertFalse(Routines.shouldAsk(r.copy(askOffDay = false), dec(7), 10.0, 6.0, null))
         assertFalse(Routines.shouldAsk(Routine(), dec(7), 12.0, 6.0, null)) // só Uber
+    }
+
+    @Test fun meta_mensal_so_pelos_dias_que_costuma_rodar() {
+        // Roda de segunda a sexta e quase nunca no fim de semana; folga do outro emprego no sáb 12/12, com
+        // chance de 50% de rodar nela e peso 2. Dezembro/2026: 23 dias de seg a sex + 8 de fim de semana.
+        val weekdays = DayOfWeek.values().associateWith { if (it == DayOfWeek.SATURDAY || it == DayOfWeek.SUNDAY) 0.0 else 1.0 }
+        val profile = RoutineProfile(null, null, offWorkRate = 0.5, offFactor = 2.0, habit = WorkHabit(weekdays, fromHistory = true))
+        val routine = Routine(otherJob = true, offDays = setOf(dec(12)))
+        val factor = Routines.factor(routine, profile)
+        val chance = Routines.chance(routine, profile)
+        val goals = Goals(monthly = 2400.0)
+        // 23 dias × 1 + folga 2 × 0,5 = 24 partes: R$ 100 por dia rodado.
+        assertEquals(100.0, GoalPlan.unitGoal(goals, YearMonth.of(2026, 12), factor, chance)!!, eps)
+        assertEquals(100.0, GoalPlan.dayGoal(goals, dec(8), factor, chance)!!, eps)
+        assertEquals(200.0, GoalPlan.dayGoal(goals, dec(12), factor, chance)!!, eps) // folga
+        assertEquals(100.0, GoalPlan.dayGoal(goals, dec(13), factor, chance)!!, eps) // domingo, se rodar
+        assertEquals(0.0, GoalPlan.monthShare(goals, dec(13), factor, chance)!!, eps)
+        // Semana 07–13/12: 5 dias × 100 + folga 200 × 0,5.
+        assertEquals(600.0, GoalPlan.weekGoal(goals, dec(7), factor, chance)!!.amount, eps)
+        assertEquals(2400.0, GoalPlan.monthWeeks(goals, YearMonth.of(2026, 12), factor, chance).sumOf { it.amount }, eps)
     }
 }
