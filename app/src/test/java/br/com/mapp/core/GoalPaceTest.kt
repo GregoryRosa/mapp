@@ -3,14 +3,21 @@ package br.com.mapp.core
 import br.com.mapp.core.goal.GoalForecast
 import br.com.mapp.core.goal.GoalPace
 import br.com.mapp.core.goal.GoalPlan
+import br.com.mapp.core.goal.WorkDays
+import br.com.mapp.core.goal.WorkHabit
+import br.com.mapp.core.model.Platform
 import br.com.mapp.core.repo.Goals
+import br.com.mapp.core.shift.Shift
+import br.com.mapp.core.shift.ShiftTrip
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
+import java.time.ZoneId
 
 class GoalPaceTest {
     private val eps = 1e-6
@@ -78,7 +85,7 @@ class GoalPaceTest {
     @Test fun hoje_em_andamento_fecha_como_um_dia_normal() {
         // Seg 300, ter 250, quarta (hoje) 80 até agora: ritmo 275/dia.
         val f = GoalPace.forecast(1800.0, 630.0, 80.0, week, d(18), equal)
-        assertEquals(GoalForecast.ReachOn(d(22), 275.0), f)
+        assertEquals(GoalForecast.ReachOn(d(22), 275.0, 2), f)
         val short = GoalPace.forecast(2000.0, 630.0, 80.0, week, d(18), equal) as GoalForecast.Short
         assertEquals(1925.0, short.projected, eps) // 550 + 275 × 5
         assertEquals(75.0, short.missing, eps)
@@ -91,37 +98,72 @@ class GoalPaceTest {
         val f = GoalPace.forecast(1800.0, 950.0, 400.0, week, d(18), equal)
         assertEquals(d(21), (f as GoalForecast.ReachOn).date)
         assertEquals(950.0 / 3, f.perDay, eps)
+        assertEquals(3, f.workedDays)
     }
 
     @Test fun pode_bater_hoje_mesmo() {
         // Seg a ter 800 por dia; hoje 100 até agora: fecha hoje com 1.600 + 800.
-        assertEquals(GoalForecast.ReachOn(d(18), 800.0), GoalPace.forecast(2200.0, 1700.0, 100.0, week, d(18), equal))
+        assertEquals(GoalForecast.ReachOn(d(18), 800.0, 2), GoalPace.forecast(2200.0, 1700.0, 100.0, week, d(18), equal))
     }
 
     @Test fun meta_de_lucro_aceita_dia_negativo() {
         // Lucro: seg 300, ter 250, quarta (hoje) −20 (só custo até agora). Antes quebrava (coerceIn).
-        assertEquals(GoalForecast.ReachOn(d(22), 275.0), GoalPace.forecast(1800.0, 530.0, -20.0, week, d(18), equal))
+        assertEquals(GoalForecast.ReachOn(d(22), 275.0, 2), GoalPace.forecast(1800.0, 530.0, -20.0, week, d(18), equal))
         // Período só com custo: sem ritmo, sem erro.
         assertEquals(GoalForecast.NoPace, GoalPace.forecast(1800.0, -40.0, -40.0, week, d(18), equal))
     }
 
-    @Test fun primeiro_dia_com_ganho_conta_os_dias_parados() {
-        // Seg e ter parado, quarta 300: média de 100/dia.
-        val f = GoalPace.forecast(1800.0, 300.0, 300.0, week, d(18), equal) as GoalForecast.Short
-        assertEquals(700.0, f.projected, eps)
-        assertEquals(100.0, f.perDay, eps)
-        assertEquals(300.0, f.neededPerDay!!, eps)
+    @Test fun folga_nao_puxa_a_media_para_baixo() {
+        // Seg folga, ter 300, quarta (hoje) 80 até agora: média 300 por dia rodado (não 150).
+        val worked = { day: LocalDate -> day != d(16) }
+        val f = GoalPace.forecast(2000.0, 380.0, 80.0, week, d(18), equal, worked) as GoalForecast.Short
+        assertEquals(300.0, f.perDay, eps)
+        assertEquals(1, f.workedDays)
+        assertEquals(300.0 + 300.0 * 5, f.projected, eps) // hoje fecha como dia normal + qui a dom
+        // Antes (todo dia contava): 150/dia.
+        val before = GoalPace.forecast(2000.0, 380.0, 80.0, week, d(18), equal) as GoalForecast.Short
+        assertEquals(150.0, before.perDay, eps)
+    }
+
+    @Test fun primeiro_dia_rodado_usa_so_os_dias_rodados() {
+        // Seg e ter de folga, quarta 300: 300 por dia rodado (antes os dias parados davam 100).
+        val worked = { day: LocalDate -> day >= d(18) }
+        val f = GoalPace.forecast(1800.0, 300.0, 300.0, week, d(18), equal, worked) as GoalForecast.Short
+        assertEquals(300.0, f.perDay, eps)
+        assertEquals(1500.0, f.projected, eps) // 300 + 300 × 4
+        assertEquals(300.0, f.neededPerDay!!, eps) // 1.500 ÷ 5 dias
         // Dia 1 do mês: o ritmo é o de hoje (200 × 30 = 6.000).
         val month = GoalPlan.daysOf(nov)
-        assertEquals(GoalForecast.ReachOn(d(30), 200.0), GoalPace.forecast(6000.0, 200.0, 200.0, month, d(1), equal))
+        assertEquals(GoalForecast.ReachOn(d(30), 200.0, 1), GoalPace.forecast(6000.0, 200.0, 200.0, month, d(1), equal))
+    }
+
+    @Test fun dias_que_faltam_contam_pelo_costume() {
+        // Roda só de segunda a sexta (chance 1), nunca no fim de semana.
+        val habit = WorkHabit(DayOfWeek.values().associateWith { if (it.value <= 5) 1.0 else 0.0 }, fromHistory = true)
+        // Seg 300, ter 250, quarta (hoje) 80: hoje fecha com 275, qui e sex 275 cada; sáb e dom não rodam.
+        val f = GoalPace.forecast(2000.0, 630.0, 80.0, week, d(18), equal, habit = habit) as GoalForecast.Short
+        assertEquals(550.0 + 275.0 * 3, f.projected, eps)
+        assertEquals(3, f.daysLeft) // hoje, qui e sex
+        assertEquals((2000.0 - 630.0) / 3, f.neededPerDay!!, eps)
+        assertEquals(5.0, f.habit.daysPerWeek, eps)
+        // Ainda não rodou hoje: hoje entra pela chance (quarta = 1, então igual).
+        val off = GoalPace.forecast(2000.0, 550.0, 0.0, week, d(18), equal, workingToday = false, habit = habit)
+            as GoalForecast.Short
+        assertEquals(550.0 + 275.0 * 3, off.projected, eps)
+        // Sábado sem rodar ainda e sem costume de rodar sábado: só domingo... que também não roda.
+        val sat = GoalPace.forecast(2000.0, 1300.0, 0.0, week, d(21), equal, workingToday = false, habit = habit)
+            as GoalForecast.Short
+        assertEquals(1300.0, sat.projected, eps)
+        assertEquals(0, sat.daysLeft)
+        assertNull(sat.neededPerDay)
     }
 
     @Test fun ritmo_respeita_o_peso_das_metas_por_dia() {
         // Seg e ter 250 cada (o normal), hoje nada: no ritmo, o sábado de R$ 1.000 fecha a meta.
         val w = { day: LocalDate -> GoalPlan.weight(weekend, day) }
-        assertEquals(GoalForecast.ReachOn(d(21), 250.0), GoalPace.forecast(2000.0, 500.0, 0.0, week, d(18), w))
+        assertEquals(GoalForecast.ReachOn(d(21), 250.0, 2), GoalPace.forecast(2000.0, 500.0, 0.0, week, d(18), w))
         // Sem pesos (todos zero) divide igual em vez de travar.
-        assertEquals(GoalForecast.ReachOn(d(22), 275.0), GoalPace.forecast(1800.0, 630.0, 80.0, week, d(18)) { 0.0 })
+        assertEquals(GoalForecast.ReachOn(d(22), 275.0, 2), GoalPace.forecast(1800.0, 630.0, 80.0, week, d(18), { 0.0 }))
     }
 
     @Test fun batida_sem_ritmo_e_periodo_ja_acabado() {
@@ -132,5 +174,36 @@ class GoalPaceTest {
         assertEquals(1000.0, f.projected, eps)
         assertEquals(0, f.daysLeft)
         assertNull(f.neededPerDay)
+    }
+
+    // --- Dias rodados e costume ---
+
+    private fun shift(day: Int, km: Double, finished: Boolean = false): Shift {
+        val start = d(day).atTime(8, 0).atZone(zone).toInstant().toEpochMilli()
+        val trips = if (finished) listOf(ShiftTrip(atMillis = start, platform = Platform.UBER, category = null, price = 20.0, pickupKm = null, tripKm = null)) else emptyList()
+        return Shift(startedAt = start, gpsKm = km, trips = trips, endedAt = start + 3_600_000)
+    }
+
+    private val zone = ZoneId.of("America/Sao_Paulo")
+
+    @Test fun dia_rodado_precisa_de_km_ou_corrida() {
+        val worked = WorkDays.of(listOf(shift(16, 120.0), shift(17, 0.3), shift(18, 0.0, finished = true)), zone)
+        assertEquals(setOf(d(16), d(18)), worked)
+    }
+
+    @Test fun costume_pelo_dia_da_semana() {
+        // 4 semanas (02/11 a 29/11) rodando de seg a sex, folga sáb e dom.
+        val worked = (2..29).map { d(it) }.filter { it.dayOfWeek.value <= 5 }.toSet()
+        val habit = WorkDays.habit(worked, d(30))
+        assertTrue(habit.fromHistory)
+        val rate = 20.0 / 28
+        assertEquals((4 + rate) / 5, habit.chance(d(30)), eps) // segunda: rodou as 4
+        assertEquals(rate / 5, habit.chance(LocalDate.of(2026, 12, 5)), eps) // sábado: nenhuma
+        assertTrue(habit.daysPerWeek in 4.5..5.5)
+        // Pouco histórico: roda todos os dias.
+        val few = WorkDays.habit(setOf(d(25), d(26)), d(30))
+        assertFalse(few.fromHistory)
+        assertEquals(1.0, few.chance(d(30)), eps)
+        assertEquals(WorkHabit.EVERY_DAY, WorkDays.habit(emptySet(), d(30)))
     }
 }

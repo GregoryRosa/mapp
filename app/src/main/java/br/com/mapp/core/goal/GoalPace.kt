@@ -84,12 +84,17 @@ sealed interface GoalForecast {
     /** Ainda nada ganho no período para medir o ritmo. */
     data object NoPace : GoalForecast
 
-    /** No ritmo atual a meta fica batida em [date]. [perDay] = média por dia até agora. */
-    data class ReachOn(val date: LocalDate, val perDay: Double) : GoalForecast
+    /**
+     * No ritmo atual a meta fica batida em [date]. [perDay] = lucro médio por **dia rodado** até agora,
+     * em [workedDays] dias rodados.
+     */
+    data class ReachOn(val date: LocalDate, val perDay: Double, val workedDays: Int) : GoalForecast
 
     /**
-     * No ritmo atual o período fecha em [projected], faltando [missing]. [neededPerDay] = quanto
-     * precisa por dia nos [daysLeft] dias que restam, contando hoje (null sem dias).
+     * No ritmo atual o período fecha em [projected], faltando [missing]. [perDay] = lucro médio por dia
+     * rodado ([workedDays] dias). [neededPerDay] = quanto precisa por dia rodado nos [daysLeft] dias
+     * que ainda deve rodar, contando hoje (null sem dias). [habit] = de onde vêm esses dias: o costume
+     * de cada dia da semana, ou todos os dias que restam ([WorkHabit.fromHistory] = false).
      */
     data class Short(
         val projected: Double,
@@ -97,24 +102,32 @@ sealed interface GoalForecast {
         val perDay: Double,
         val neededPerDay: Double?,
         val daysLeft: Int,
+        val workedDays: Int,
+        val habit: WorkHabit = WorkHabit.EVERY_DAY,
     ) : GoalForecast
 }
 
 /**
  * Em que dia, no ritmo atual, a meta do período fica batida. A meta é de **lucro líquido** (o que sobra
  * depois do custo do carro e dos gastos lançados), então os valores podem ser negativos: dia com mais
- * custo que ganho puxa o ritmo para baixo. O ritmo é o lucro por "peso" dos dias já
- * rodados ([GoalPlan.weight]: com metas por dia, sábado de meta R$ 1.000 rende mais que segunda de
- * R$ 250; sem elas, todo dia igual) e vale para os dias que faltam.
+ * custo que ganho puxa o ritmo para baixo.
  *
- * Hoje ainda está em andamento: o ritmo sai dos dias anteriores e hoje conta como um dia normal (ou o
- * que já foi ganho, se passou disso). No 1º dia rodado do período, o ritmo é o de hoje.
+ * **O ritmo é por dia rodado** (pedido do dono, 06/12/2026): o lucro do período ÷ os dias em que ele
+ * rodou ([worked]) — dia de folga não puxa a média para baixo. Com metas por dia, cada dia rodado pesa a
+ * meta dele ([GoalPlan.weight]: sábado de meta R$ 1.000 rende mais que segunda de R$ 250). Os dias que
+ * faltam entram pela **chance de rodar** neles ([WorkHabit.chance]: o costume de cada dia da semana; sem
+ * histórico, todos os dias).
+ *
+ * Hoje ainda está em andamento: rodando ([workingToday]), fecha como um dia rodado normal (ou o que já
+ * foi ganho, se passou disso); sem rodar ainda, entra pela chance de rodar hoje. No 1º dia rodado do
+ * período, o ritmo é o de hoje.
  */
 object GoalPace {
 
     /**
      * [days] = dias do período, em ordem; [today] = dia de trabalho; [achieved] = lucro líquido do
      * período até agora, [todayAchieved] = parte dele feita hoje (pode ser negativa: só custo até agora).
+     * [worked] = dia antes de hoje em que rodou; [workingToday] = já rodou ou está rodando hoje.
      */
     fun forecast(
         goal: Double,
@@ -123,62 +136,78 @@ object GoalPace {
         days: List<LocalDate>,
         today: LocalDate,
         weight: (LocalDate) -> Double,
+        worked: (LocalDate) -> Boolean = { true },
+        workingToday: Boolean = true,
+        habit: WorkHabit = WorkHabit.EVERY_DAY,
     ): GoalForecast {
         if (achieved >= goal) return GoalForecast.Reached
         val inPeriod = today in days
         // Lucro de hoje (negativo = só custo até agora). O dos dias anteriores é o resto do período.
         val todayEarned = if (inPeriod) todayAchieved else 0.0
-        val prev = days.filter { it < today }
+        val prev = days.filter { it < today && worked(it) }
         val future = days.filter { it > today }
         // Sem peso nenhum (dias sem meta, com metas por dia): todo dia pesa igual.
         val w: (LocalDate) -> Double =
             if (days.sumOf { weight(it).coerceAtLeast(0.0) } > 0) { d -> weight(d).coerceAtLeast(0.0) } else { _ -> 1.0 }
+        // Hoje: rodando = dia rodado; senão, a chance de ainda rodar.
+        val todayChance = when {
+            !inPeriod -> 0.0
+            workingToday -> 1.0
+            else -> habit.chance(today)
+        }
 
         val prevAchieved = (achieved - todayEarned).coerceAtLeast(0.0)
         val prevWeight = prev.sumOf(w)
         val ratio: Double
         val perDay: Double
+        val workedDays: Int
         var total: Double
         if (prevAchieved > 0 && prevWeight > 0) {
             val usual = prevAchieved / prevWeight
-            val todayUsual = if (inPeriod) usual * w(today) else 0.0
-            if (todayEarned >= todayUsual) {
-                // Hoje já rendeu o normal: entra no ritmo como dia inteiro.
-                val counted = prev + listOfNotNull(today.takeIf { inPeriod })
+            val todayUsual = usual * (if (inPeriod) w(today) else 0.0)
+            if (workingToday && inPeriod && todayEarned >= todayUsual) {
+                // Hoje já rendeu o normal: entra no ritmo como dia rodado inteiro.
+                val counted = prev + today
                 ratio = achieved / counted.sumOf(w).coerceAtLeast(1e-9)
                 perDay = achieved / counted.size
+                workedDays = counted.size
                 total = achieved
             } else {
-                // Hoje ainda em andamento: fecha como um dia normal.
+                // Hoje ainda em andamento (ou sem rodar): fecha como um dia rodado normal, pela chance.
                 ratio = usual
                 perDay = prevAchieved / prev.size
-                total = prevAchieved + todayUsual
-                if (total >= goal) return GoalForecast.ReachOn(today, perDay)
+                workedDays = prev.size
+                total = prevAchieved + maxOf(todayEarned, todayUsual * todayChance)
+                if (inPeriod && total >= goal) return GoalForecast.ReachOn(today, perDay, workedDays)
             }
         } else if (achieved > 0) {
-            // 1º dia com ganho: o ritmo inclui os dias parados antes dele.
-            val counted = prev + listOfNotNull(today.takeIf { inPeriod })
+            // 1º dia rodado com ganho: o ritmo é o dos dias rodados até agora (hoje incluído).
+            val counted = prev + listOfNotNull(today.takeIf { inPeriod && (workingToday || todayEarned > 0) })
             val countedWeight = counted.sumOf(w)
             if (counted.isEmpty() || countedWeight <= 0) return GoalForecast.NoPace
             ratio = achieved / countedWeight
             perDay = achieved / counted.size
+            workedDays = counted.size
             total = achieved
         } else {
             return GoalForecast.NoPace
         }
 
         for (d in future) {
-            total += ratio * w(d)
-            if (total >= goal - 0.005) return GoalForecast.ReachOn(d, perDay)
+            total += ratio * w(d) * habit.chance(d)
+            if (total >= goal - 0.005) return GoalForecast.ReachOn(d, perDay, workedDays)
         }
-        // Dias que restam para correr atrás, contando hoje (ainda dá para rodar mais).
-        val left = future.size + if (inPeriod) 1 else 0
+        // Dias que ainda deve rodar, contando hoje (ainda dá para rodar mais): pelo costume.
+        val expected = todayChance + future.sumOf { habit.chance(it) }
+        val left = if (expected <= 0.0) 0 else Math.round(expected).toInt().coerceAtLeast(1)
         return GoalForecast.Short(
             projected = total,
             missing = goal - total,
             perDay = perDay,
             neededPerDay = if (left > 0) (goal - achieved) / left else null,
             daysLeft = left,
+            workedDays = workedDays,
+            habit = habit,
         )
     }
 }
