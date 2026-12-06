@@ -34,8 +34,11 @@ enum class ReceiptCategory(val label: String) {
     WASH("Lavagem"),
 }
 
-/** De onde saiu o total: linha com rótulo ("Valor a pagar", "Total"…) ou, sem rótulo, o maior valor da nota. */
-enum class TotalSource { LABELED, LARGEST }
+/**
+ * De onde saiu o total: linha com rótulo ("Valor a pagar", "Total"…), sem rótulo o maior valor da foto, o valor
+ * do QR Code (nota em contingência) ou a nota inteira da SEFAZ (valores exatos).
+ */
+enum class TotalSource { LABELED, LARGEST, QR_CODE, SEFAZ }
 
 /**
  * Produto da nota. [gross] = total da linha (quantidade × unitário), [discount] = desconto do próprio item
@@ -169,14 +172,17 @@ object ReceiptReader {
     }
 
     /** Lê a nota a partir das linhas do OCR. */
-    fun read(lines: List<ReceiptLine>): Receipt = readRows(rows(lines))
+    fun read(lines: List<ReceiptLine>, knownTotal: Double? = null): Receipt = readRows(rows(lines), knownTotal)
 
-    /** Lê a nota a partir do texto de cada linha, de cima para baixo. */
-    fun readRows(rows: List<String>): Receipt {
+    /**
+     * Lê a nota a partir do texto de cada linha, de cima para baixo. [knownTotal] = valor que veio do QR Code
+     * (nota em contingência): vale mais que o lido na foto e os produtos fecham com ele.
+     */
+    fun readRows(rows: List<String>, knownTotal: Double? = null): Receipt {
         val text = rows.map { it.trim().replace(SPACES, " ") }.filter { it.isNotEmpty() }
         if (text.isEmpty()) return Receipt()
         val norm = text.map(::normalize)
-        val (total, source) = findTotal(text, norm)
+        val (total, source) = if (knownTotal != null) knownTotal to TotalSource.QR_CODE else findTotal(text, norm)
         val store = findStore(text, norm)
         val (fuel, liters) = findFuel(text, norm)
         val found = findItems(text, norm)
@@ -280,13 +286,18 @@ object ReceiptReader {
             val n = normalize(raw)
             if (letters(raw) < 4 || letterRatio(raw) < 0.6) continue
             if (STORE_SKIP.containsMatchIn(n) || ADDRESS.containsMatchIn(n)) continue
-            var name = raw
-            while (COMPANY_SUFFIX.containsMatchIn(name)) name = name.replace(COMPANY_SUFFIX, "")
-            name = name.trim(' ', '-', ',', '.', '*', ':')
-            if (letters(name) < 3) continue
-            return shorten(prettyName(name), MAX_STORE)
+            return cleanStore(raw, exact = false) ?: continue
         }
         return null
+    }
+
+    /** "INPORTADORA E EXPORTADORA DE CEREAIS SA" → "Importadora e Exportadora de Cereais". */
+    private fun cleanStore(raw: String, exact: Boolean): String? {
+        var name = raw.trim()
+        while (COMPANY_SUFFIX.containsMatchIn(name)) name = name.replace(COMPANY_SUFFIX, "")
+        name = name.trim(' ', '-', ',', '.', '*', ':')
+        if (letters(name) < 3) return null
+        return shorten(prettyName(name, exact), MAX_STORE)
     }
 
     // ------------------------------------------------------------------ combustível
@@ -307,25 +318,33 @@ object ReceiptReader {
         for (i in norm.indices) {
             val n = norm[i]
             if (NOT_TOTAL.containsMatchIn(n)) continue
-            val match = FUEL.find(n) ?: continue
-            val name = buildString {
-                append(FUEL_NAMES[match.groupValues[1]] ?: match.groupValues[1])
-                var added = 0
-                for (t in n.substring(match.range.last + 1).trim().split(' ')) {
-                    if (added == 2) break
-                    when {
-                        DIESEL_GRADE.matches(t) -> { append(' ').append(t.uppercase()); added++ }
-                        t.any(Char::isDigit) || t in UNITS -> break
-                        t.length < 3 || t.any { !it.isLetter() } -> continue
-                        else -> { append(' ').append(t.replaceFirstChar(Char::uppercase)); added++ }
-                    }
-                }
-            }
+            val name = fuelIn(n) ?: continue
             val liters = (i..minOf(i + 1, norm.lastIndex)).firstNotNullOfOrNull { j -> litersIn(norm[j]) }
             return name to liters
         }
         return null to null
     }
+
+    /** "gasolina c comum 10,523 l" → "Gasolina Comum"; "oleo diesel s10" → "Diesel S10"; sem combustível = null. */
+    private fun fuelIn(n: String): String? {
+        val match = FUEL.find(n) ?: return null
+        return buildString {
+            append(FUEL_NAMES[match.groupValues[1]] ?: match.groupValues[1])
+            var added = 0
+            for (t in n.substring(match.range.last + 1).trim().split(' ')) {
+                if (added == 2) break
+                when {
+                    DIESEL_GRADE.matches(t) -> { append(' ').append(t.uppercase()); added++ }
+                    t.any(Char::isDigit) || t in UNITS || t in FUEL_STOP -> break
+                    t.length < 3 || t.any { !it.isLetter() } -> continue
+                    else -> { append(' ').append(t.replaceFirstChar(Char::uppercase)); added++ }
+                }
+            }
+        }
+    }
+
+    /** "GASOLINA COMUM Bico 32": o bico da bomba não é parte do nome do combustível. */
+    private val FUEL_STOP = setOf("bico", "bomba", "bc")
 
     private fun litersIn(n: String): Double? = LITERS.firstNotNullOfOrNull { r ->
         r.find(n)?.groupValues?.get(1)?.replace(',', '.')?.toDoubleOrNull()?.takeIf { it in 0.5..200.0 }
@@ -462,11 +481,23 @@ object ReceiptReader {
             ReceiptItem(d.name, quantity, gross, round2(d.discount), gross?.let { round2(it - d.discount) })
         }
         if (total == null || items.isEmpty() || items.any { it.paid == null }) return items to 0.0
-        val sum = items.sumOf { it.paid!! }
-        val extra = round2(sum - total)
+        val extra = round2(items.sumOf { it.paid!! } - total)
         val itemDiscounts = items.sumOf { it.discount }
         val explained = outside.any { abs(it - extra) < 0.025 || abs(it - extra - itemDiscounts) < 0.025 }
-        if (extra < 0.015 || !explained || sum <= 0) return items to 0.0
+        if (extra < 0.015 || !explained) return items to 0.0
+        return spreadTo(items, total)
+    }
+
+    /**
+     * Divide a diferença entre a soma dos produtos e o [total] (desconto ou acréscimo da nota inteira) pelo valor
+     * de cada um — o último leva o resto dos centavos — e devolve quanto foi dividido (positivo = desconto).
+     * Diferença maior que metade da compra não é desconto: fica como está.
+     */
+    private fun spreadTo(items: List<ReceiptItem>, total: Double?): Pair<List<ReceiptItem>, Double> {
+        if (total == null || items.isEmpty() || items.any { it.paid == null }) return items to 0.0
+        val sum = items.sumOf { it.paid!! }
+        val extra = round2(sum - total)
+        if (abs(extra) < 0.015 || sum <= 0 || abs(extra) > sum / 2) return items to 0.0
         var left = extra
         val spread = items.mapIndexed { i, item ->
             val share = if (i == items.lastIndex) left else round2(extra * item.paid!! / sum)
@@ -474,6 +505,51 @@ object ReceiptReader {
             item.copy(paid = round2(item.paid!! - share))
         }
         return spread to extra
+    }
+
+    // ------------------------------------------------------------------ nota da SEFAZ (QR Code)
+
+    private val COUNT_UNITS = setOf("un", "und", "unid", "pc", "pct", "cx")
+
+    /**
+     * A nota da **página da SEFAZ** aberta pelo QR Code: nomes, quantidades e valores exatos (sem erro de leitura).
+     * Desconto de cada produto: o da página, se o estado mostra; senão o da linha "DESCONTO" da foto, quando os
+     * produtos da foto batem um a um (mesmo total da linha); o resto do desconto da nota é dividido pelo valor de
+     * cada produto — a soma sempre fecha com o "Valor a pagar".
+     */
+    fun fromSefaz(page: NfcePage, photo: Receipt? = null): Receipt {
+        val total = page.toPay ?: page.gross?.let { round2(it - (page.discount ?: 0.0)) }
+        val photoItems = photo?.items.orEmpty()
+        val aligned = photoItems.size == page.items.size && page.items.indices.all { i ->
+            val a = photoItems[i].gross
+            val b = page.items[i].total
+            a != null && b != null && abs(a - b) < 0.015
+        }
+        val items = page.items.mapIndexed { i, it ->
+            val discount = it.discount ?: if (aligned) photoItems[i].discount else 0.0
+            val counted = it.unit?.let { u -> normalize(u) in COUNT_UNITS } == true
+            val quantity = it.quantity?.takeIf { q -> counted && q >= 2 && q <= 99 && q == Math.floor(q) }?.toInt()
+            ReceiptItem(shorten(prettyName(it.name, exact = true), MAX_ITEM), quantity, it.total, round2(discount), it.total?.let { g -> round2(g - discount) })
+        }.take(MAX_ITEMS)
+        val (settled, spread) = spreadTo(items, total)
+        val fuelItem = page.items.firstOrNull { FUEL.containsMatchIn(normalize(it.name)) }
+        val fuel = fuelItem?.let { fuelIn(normalize(it.name)) }
+        val liters = fuelItem?.takeIf { normalize(it.unit.orEmpty()) in setOf("l", "lt", "lts") }?.quantity
+        val store = page.store?.let { cleanStore(it, exact = true) } ?: photo?.store
+        val names = settled.map { it.name }
+        return Receipt(
+            total = total ?: photo?.total,
+            totalSource = if (total != null) TotalSource.SEFAZ else photo?.totalSource,
+            store = store,
+            items = settled,
+            fuel = fuel,
+            liters = liters,
+            category = guessCategory(names.map(::normalize), store, names, fuel != null),
+            date = page.emitted?.toLocalDate() ?: photo?.date,
+            time = page.emitted?.toLocalTime() ?: photo?.time,
+            hasText = true,
+            spreadDiscount = maxOf(spread, 0.0),
+        )
     }
 
     private fun isTotalRow(n: String): Boolean {
@@ -670,7 +746,7 @@ object ReceiptReader {
      * Descrição da nota como gente escreve: "ENERGETICO NONSTER 473ML PIPELIN PU LT" →
      * "Energético Monster 473ml Pipelin Pu Lt", "BISC BIS LACTA 100,8 G" → "Biscoito Bis Lacta 100,8 g".
      */
-    fun prettyName(raw: String): String {
+    fun prettyName(raw: String, exact: Boolean = false): String {
         val tokens = raw.trim().split(Regex("""\s+""")).filter { it.isNotEmpty() }
         val out = ArrayList<String>()
         var afterNumber = false
@@ -682,7 +758,7 @@ object ReceiptReader {
                         ?.let { it.groupValues[1] + it.groupValues[2] } ?: t.uppercase(Locale.ROOT)
                 }
                 afterNumber && normalize(t) in UNITS -> normalize(t)
-                else -> t.split('-').joinToString("-") { part -> fixWord(part, first = i == 0) }
+                else -> t.split('-').joinToString("-") { part -> fixWord(part, first = i == 0, exact = exact) }
             }
             afterNumber = t.any(Char::isDigit) && NUMBER_TOKEN.matches(normalize(t))
             out += word
@@ -690,13 +766,17 @@ object ReceiptReader {
         return out.joinToString(" ")
     }
 
-    /** Uma palavra: abreviação, palavra conhecida (com acento) ou a correção de uma letra trocada. */
-    fun fixWord(word: String, first: Boolean = false): String {
+    /**
+     * Uma palavra: abreviação, palavra conhecida (com acento) ou a correção de uma letra trocada. [exact] = texto
+     * que veio da SEFAZ (sem erro de leitura): só abreviação, acento e maiúsculas, sem trocar letra.
+     */
+    fun fixWord(word: String, first: Boolean = false, exact: Boolean = false): String {
         if (word.isEmpty()) return word
         val n = normalize(word)
         if (!first && n in SMALL_IN_NAME) return n
         ABBREVIATIONS[n]?.let { return it }
         VOCABULARY[n]?.let { return it }
+        if (exact) return word.lowercase(Locale.ROOT).replaceFirstChar { it.titlecase(Locale.ROOT) }
         val fixed = n.replace(N_BEFORE_PB, "m")
         VOCABULARY[fixed]?.let { return it }
         similar(fixed)?.let { return it }
