@@ -29,6 +29,11 @@ class TypicalDayTest {
         assertEquals(230.0, t.margin, eps) // 250 − 100 km × R$ 0,20
         assertEquals(7, t.days)
         assertEquals(3, t.outliers)
+        // Quais foram (o (?) do 🚩 Metas): os dois de folga acima e o dia curto abaixo.
+        assertEquals(listOf(600.0, 600.0, 60.0), t.outlierDays.map { it.gross })
+        assertEquals(listOf(true, true, false), t.outlierDays.map { t.isHigh(it) })
+        assertEquals(125.0, t.low, eps)
+        assertEquals(375.0, t.high, eps)
     }
 
     @Test fun variacao_normal_continua_na_media() {
