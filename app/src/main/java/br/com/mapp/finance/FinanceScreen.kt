@@ -83,6 +83,8 @@ import br.com.mapp.core.goal.GoalPace
 import br.com.mapp.core.goal.GoalPlan
 import br.com.mapp.core.goal.WeekGoals
 import br.com.mapp.core.goal.PaceFixed
+import br.com.mapp.core.goal.TypicalDay
+import br.com.mapp.core.goal.TypicalDays
 import br.com.mapp.core.goal.WorkDays
 import br.com.mapp.core.shift.FixedPlan
 import br.com.mapp.core.repo.Goals
@@ -227,6 +229,12 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
         )
     }
     val fixedToPay = fixedLeft?.second ?: 0.0
+    // Dia normal (sem os dias fora da curva), para conferir no 🚩 Metas se a meta mensal cabe.
+    val typicalDay = remember(shiftHistory, costCfg, todayDate) {
+        TypicalDays.of(TypicalDays.days(shiftHistory, costCfg.costPerKm, todayDate, zone, now))
+    }
+    val monthWorkDays = remember(habit, yearMonth) { TypicalDays.workDaysIn(yearMonth, habit) }
+    val monthFixedTotal = if (costCfg.hasFixed) costCfg.fixedMonthTotal else 0.0
     val monthCosts = remember(monthTotals) { CostSplit.breakdown(monthTotals) }
     // Meses fechados (dia 1 ao último dia), do mais recente para trás; só os que tiveram movimento.
     val closedPeriods = remember(month) { ReportMath.closedMonths(CLOSED_MONTHS, month.from + 1, zone) }
@@ -347,6 +355,9 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
             goals = goals,
             month = yearMonth,
             monthLabel = ReportMath.monthName(month.from, zone),
+            typical = typicalDay,
+            workDays = monthWorkDays,
+            fixedTotal = monthFixedTotal,
             onDismiss = onGoalsDone,
             onSave = { g ->
                 scope.launch { repos.finance.saveGoals(g) }
@@ -768,11 +779,59 @@ private fun EntryDialog(initial: FinanceEntry?, onDismiss: () -> Unit, onSave: (
     )
 }
 
+/**
+ * Embaixo da meta mensal no 🚩 Metas (pedido do dono, 06/12/2026): o dia normal dele (média dos últimos 30
+ * dias sem os dias fora da curva) e se a meta digitada cabe nele, para não pôr uma meta inviável.
+ */
+@Composable
+private fun MonthGoalCheckText(goal: Double?, typical: TypicalDay?, workDays: Double, fixedTotal: Double) {
+    if (typical == null) {
+        Text(
+            "Para conferir se a meta cabe no seu dia normal, o MApp precisa de pelo menos " +
+                "${TypicalDays.MIN_DAYS} dias rodados nos últimos ${TypicalDays.WINDOW_DAYS}.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        return
+    }
+    val days = Math.round(workDays).toInt()
+    val outliers = when (typical.outliers) {
+        0 -> ""
+        1 -> "; 1 dia fora da curva não entra"
+        else -> "; ${typical.outliers} dias fora da curva não entram"
+    }
+    val possible = typical.margin * workDays - fixedTotal
+    Text(
+        "📊 Seu dia normal: ${Format.brlWhole(typical.gross)} de bruto, ${Format.brlWhole(typical.margin)} depois do " +
+            "desgaste (média de ${typical.days} dias$outliers). Rodando ~$days dias no mês" +
+            (if (fixedTotal > 0) " e pagando ${Format.brlWhole(fixedTotal)} de custo fixo" else "") +
+            ", sobra ~${Format.brlWhole(possible.coerceAtLeast(0.0))} de lucro.",
+        style = MaterialTheme.typography.bodySmall,
+    )
+    if (goal == null) return
+    val c = TypicalDays.check(goal, typical, workDays, fixedTotal)
+    Text(
+        if (c.fits) {
+            "✅ A meta de ${Format.brlWhole(goal)} cabe: pede ~${Format.brlWhole(c.neededGross)} de bruto por dia " +
+                "(seu normal: ${Format.brlWhole(typical.gross)})."
+        } else {
+            "⚠️ A meta de ${Format.brlWhole(goal)} passa do seu normal: pede ~${Format.brlWhole(c.neededGross)} de " +
+                "bruto por dia (seu normal: ${Format.brlWhole(typical.gross)})." +
+                (if (possible > 0) " Até ~${Format.brlWhole(possible)} cabe." else "")
+        },
+        style = MaterialTheme.typography.bodySmall,
+        fontWeight = FontWeight.SemiBold,
+        color = if (c.fits) MappColors.Profit else MappColors.Loss,
+    )
+}
+
 @Composable
 private fun GoalsDialog(
     goals: Goals,
     month: YearMonth,
     monthLabel: String,
+    typical: TypicalDay?,
+    workDays: Double,
+    fixedTotal: Double,
     onDismiss: () -> Unit,
     onSave: (Goals) -> Unit,
 ) {
@@ -808,6 +867,7 @@ private fun GoalsDialog(
                     style = MaterialTheme.typography.bodySmall,
                 )
                 MoneyField("Meta mensal", monthly, { monthly = it })
+                MonthGoalCheckText(Format.parse(monthly)?.takeIf { it > 0 }, typical, workDays, fixedTotal)
                 if (slices.isNotEmpty()) {
                     Text(
                         "Por semana em $monthLabel (seg a dom, como a Uber):",
