@@ -303,4 +303,77 @@ class FixedPlanTest {
         val all = shift(1, rides = 600, share = 0.25) // 6.000 × 25% = 1.500
         assertNull(FixedPlan.today(total, everyDay, listOf(all), null, at(21, 10), zone).dayGoal)
     }
+
+    // ------------------------------------------------------------------ custo do dia pago primeiro
+
+    @Test fun custo_fixo_do_dia_e_pago_primeiro_depois_do_desgaste() {
+        // Meta de R$ 100: a 1ª corrida de R$ 50 com R$ 5 de desgaste paga R$ 45 de fixo (lucro zero).
+        assertEquals(0.0, FixedPlan.fill(100.0, 0.0, 5.0), eps)
+        assertEquals(45.0, FixedPlan.fill(100.0, 50.0, 5.0), eps)
+        // Meta cheia: o resto vira lucro.
+        assertEquals(100.0, FixedPlan.fill(100.0, 200.0, 20.0), eps)
+        // O que já foi abatido com o lucro acima da meta não paga de novo o fixo do dia.
+        assertEquals(30.0, FixedPlan.fill(100.0, 200.0, 20.0, extra = 150.0), eps)
+        // Fixos do mês já pagos (meta 0): nada.
+        assertEquals(0.0, FixedPlan.fill(0.0, 200.0, 20.0), eps)
+    }
+
+    @Test fun dia_de_hoje_enche_a_meta_do_fixo_antes_do_lucro() {
+        val paid = shift(1, rides = 240, share = 0.25) // 600 pagos → meta do dia 11 = 45
+        // 2 corridas (R$ 20) e 12 km a R$ 0,90: R$ 10,80 de desgaste, R$ 9,20 vão para o fixo.
+        val open = shift(11, rides = 2)
+        val p = FixedPlan.today(total, everyDay, listOf(paid), open, at(11, 12), zone, costPerKm = 0.9)
+        assertEquals(45.0, p.dayGoal!!, eps)
+        assertEquals(10.8, p.wearToday, eps)
+        assertEquals(9.2, p.fillToday, eps)
+        assertEquals(9.2 / 20.0, p.dayShare, eps)
+        assertEquals(p.remaining - 9.2, p.leftNow(), eps)
+        // 20 corridas (R$ 200, R$ 108 de desgaste): a meta de R$ 45 está cheia.
+        val full = FixedPlan.today(total, everyDay, listOf(paid), shift(11, rides = 20), at(11, 20), zone, costPerKm = 0.9)
+        assertEquals(45.0, full.fillToday, eps)
+        // A % do Card (média do mês) não muda com isso.
+        assertEquals(p.share, full.share, eps)
+    }
+
+    @Test fun lucro_do_dia_nao_fica_negativo_pelos_fixos() {
+        val fill = br.com.mapp.core.shift.FixedFill(nov.atDay(11), 45.0)
+        val from = at(11, 0)
+        val to = at(12, 0) - 1
+        fun totals(current: Shift?, history: List<Shift>) = br.com.mapp.core.shift.PeriodMath.totals(
+            from, to, current, history, emptyList(), emptyList(), 0.9, at(11, 22), fixedShare = 0.6, fill = fill, zone = zone,
+        )
+        // Começo do dia: R$ 20 de corridas, R$ 10,80 de desgaste → R$ 9,20 de fixo, lucro zero.
+        val first = totals(shift(11, rides = 2), emptyList())
+        assertEquals(9.2, first.fixedCost, eps)
+        assertEquals(0.0, first.net, eps)
+        // Jornada encerrada do mesmo dia (com outra % gravada) + a aberta: R$ 120, R$ 64,80 de desgaste →
+        // R$ 45 de fixo (meta cheia) e R$ 10,20 de lucro.
+        val closed = shift(11, rides = 10, share = 0.9)
+        val open = shift(11, rides = 2).copy(startedAt = at(11, 21))
+        val both = totals(open, listOf(closed))
+        assertEquals(45.0, both.fixedCost, eps)
+        assertEquals(120.0 - 64.8 - 45.0, both.net, eps)
+        // Dia anterior fica com a % que gravou.
+        val before = shift(10, rides = 20, share = 0.25)
+        val week = br.com.mapp.core.shift.PeriodMath.totals(
+            at(10, 0), to, open, listOf(closed, before), emptyList(), emptyList(), 0.9, at(11, 22), fill = fill, zone = zone,
+        )
+        assertEquals(45.0 + 50.0, week.fixedCost, eps)
+    }
+
+    @Test fun meta_do_fixo_para_pagar_primeiro_vem_da_configuracao() {
+        val cfg = VehicleCostConfig(
+            extraCosts = listOf(ExtraKmCost("Seguro", total, CostUnit.FIXED_MONTH)),
+            kmBase = everyDay,
+        )
+        val paid = shift(1, rides = 240, share = 0.25)
+        val f = FixedPlan.fillFor(cfg, listOf(paid), shift(11, rides = 2), at(11, 12), zone)!!
+        assertEquals(nov.atDay(11), f.day)
+        assertEquals(45.0, f.goal, eps)
+        // Mês já pago: meta 0 (o dia não desconta nada).
+        val all = shift(1, rides = 600, share = 0.25)
+        assertEquals(0.0, FixedPlan.fillFor(cfg, listOf(all), null, at(21, 10), zone)!!.goal, eps)
+        // Sem custo fixo: nada a pagar primeiro.
+        assertNull(FixedPlan.fillFor(VehicleCostConfig(kmBase = everyDay), listOf(paid), null, at(11, 12), zone))
+    }
 }

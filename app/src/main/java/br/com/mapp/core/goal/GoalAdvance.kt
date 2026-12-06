@@ -5,19 +5,20 @@ import kotlin.math.max
 import kotlin.math.min
 
 /*
- * Meta **da semana** batida → o lucro das próximas corridas **adianta o custo fixo do mês** (pedido do dono
- * em 26/11/2026 com a meta do dia; em 04/12/2026 trocou o saldo para os dias seguintes por este abatimento;
- * em 06/12/2026 passou a valer a meta da semana — dia → semana → mês, contas pagas primeiro: a meta do dia
- * virou só referência e a da semana deixou de ficar inalcançável). As regras abaixo são as mesmas, com
- * "dia" lido como a semana da Uber (o estado fica pela segunda-feira da semana). Kotlin puro:
- * quem decide na hora em que a corrida termina é o OverlayService; o valor fica gravado na própria
- * corrida (`ShiftTrip.fixedExtra`) e o estado da meta do dia em overlay/GoalAdvanceStore.
+ * Metas **do dia e da semana** batidas → o lucro das próximas corridas **adianta o custo fixo do mês**.
+ * Histórico: pedido do dono em 26/11/2026 com a meta do dia; em 04/12/2026 trocou o saldo para os dias
+ * seguintes por este abatimento; em 06/12/2026 passou para a meta da semana e, no mesmo dia, ficou a
+ * ordem completa do dia: **desgaste e custo fixo do dia primeiro** (`FixedPlan.fill`, anel de fora do "M")
+ * → **lucro do dia** até a meta do dia (anel de dentro) → com a semana também batida, o que passar vai
+ * pagar o custo fixo do mês. Semana ainda não batida: o lucro acima da meta do dia fica no dia (conta para
+ * a semana). Kotlin puro: quem decide na hora em que a corrida termina é o OverlayService; o valor fica
+ * gravado na própria corrida (`ShiftTrip.fixedExtra`) e o estado da meta do dia em overlay/GoalAdvanceStore.
  *
- * - Com o lucro líquido do dia (bruto − custo do carro − gastos lançados) na meta, a corrida que
- *   termina não soma mais no lucro do dia: o que ela deixa (valor − % dos custos fixos) vai **pagar o
- *   custo fixo do mês** — conta como custo fixo pago (`ShiftMath.fixedCostOf`), entra em *já pago* no
- *   rateio (`FixedPlan`) e a % dos fixos das corridas cai **a partir do dia seguinte**. O bruto continua
- *   inteiro à vista.
+ * - Com o lucro líquido do dia (bruto − custo do carro − gastos lançados) na meta do dia e o da semana na
+ *   meta da semana ([weekReached]), a corrida que termina não soma mais no lucro do dia: o que ela
+ *   acrescentaria ao lucro do dia vai **pagar o custo fixo do mês** — conta como custo fixo pago
+ *   (`ShiftMath.fixedCostOf`), entra em *já pago* no rateio (`FixedPlan`) e baixa a meta de custo fixo dos
+ *   próximos dias. O bruto continua inteiro à vista.
  * - Teto: o que ainda falta pagar no mês (`FixedToday.leftNow`). Fixos do mês já pagos (ou sem custo
  *   fixo) → a corrida volta a somar no lucro do dia.
  * - O desgaste dos km continua saindo do dia: se o lucro cair abaixo da meta, as corridas voltam a
@@ -99,9 +100,10 @@ object GoalAdvance {
     data class Decision(val divert: Boolean, val state: GoalDayState)
 
     /**
-     * A corrida que termina agora vai para o dia ou para o custo fixo do mês?
+     * A corrida que termina agora vai para o dia ou para o custo fixo do mês (pela meta do dia; a semana
+     * confere com [weekReached])?
      * [netBefore] = lucro líquido do dia antes dela (o que já abateu os fixos não conta); [rideNet] = o
-     * que ela deixa ([share]).
+     * que ela acrescenta ao lucro do dia (lucro depois dela − [netBefore]).
      * - Meta batida ([netBefore] ≥ meta, ou ≥ meta + 10% repondo) → abate o custo fixo do mês.
      * - Senão soma no dia. Já bateu hoje e caiu abaixo da meta → passa a repor até meta + 10%.
      */
@@ -117,9 +119,14 @@ object GoalAdvance {
         )
     }
 
-    /** O que a corrida deixa para o dia (ou para os fixos): valor − % dos custos fixos. */
-    fun share(price: Double, fixedShare: Double): Double =
-        max(0.0, price * (1 - fixedShare.coerceIn(0.0, 1.0)))
+    /**
+     * A semana da Uber também já bateu a meta dela? Só então o lucro acima da meta do dia vai para o
+     * custo fixo do mês; antes, ele fica no dia e conta para a semana. Sem meta da semana = não.
+     */
+    fun weekReached(weekNet: Double?, weekGoal: Double?): Boolean {
+        val g = DayGoal.valid(weekGoal) ?: return false
+        return weekNet != null && weekNet >= g - EPS
+    }
 
     /**
      * Quanto a corrida acima da meta abate do custo fixo: o que ela deixa ([rideNet]), até o que ainda

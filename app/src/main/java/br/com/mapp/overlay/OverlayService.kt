@@ -142,8 +142,10 @@ class OverlayService : LifecycleService() {
     // ---- Jornada ----
     /** Desgaste: R$ por km rodado. */
     private var costPerKm: Double = 0.0
-    /** Custos fixos (seguro, financiamento...): fração do valor de cada corrida finalizada (0,25 = 25%). */
+    /** Custos fixos (seguro, financiamento...): fração média do valor das corridas, a do Card (0,25 = 25%). */
     private var fixedShare: Double = 0.0
+    /** Custos do veículo de agora (meta de custo fixo do dia, paga primeiro — `FixedPlan.fillFor`). */
+    private var costConfig: VehicleCostConfig? = null
     /** Jornada, corridas finalizadas e dia da última conta do rateio dos fixos (refaz quando mudam). */
     private var fixedKey: Triple<Long?, Int, Long>? = null
     /** Divisão do custo por item de Custos fixos (gravada na jornada ao encerrar). */
@@ -344,13 +346,15 @@ class OverlayService : LifecycleService() {
         }
 
         override fun endShift() {
-            val ended = ShiftTracker.end(this@OverlayService, costPerKm, costParts, fixedShare) ?: return
+            // Custo fixo do dia pago primeiro: a jornada guarda a fração do bruto do dia que foi para ele.
+            val share = liveDayShare()
+            val ended = ShiftTracker.end(this@OverlayService, costPerKm, costParts, share) ?: return
             // Km da jornada entram na média que divide os custos do mês (Custos fixos).
             FixedCostsSync.afterShiftEnded(this@OverlayService)
             countedKey = null
             matcher.reset()
             saveTripMemory(force = true)
-            val s = ShiftMath.summary(ended, costPerKm, System.currentTimeMillis(), fixedShare)
+            val s = ShiftMath.summary(ended, costPerKm, System.currentTimeMillis(), share)
             tripToast("Jornada encerrada: ${s.trips} corridas · lucro ${ShiftMath.money(s.profit)}")
         }
 
@@ -517,6 +521,7 @@ class OverlayService : LifecycleService() {
     private fun startShiftMonitor(loc: LocationProvider) {
         lifecycleScope.launch {
             MappApp.repos.vehicle.config().collect {
+                costConfig = it
                 costPerKm = it.costPerKm
                 fixedShare = it.fixedShare
                 costParts = CostSplit.parts(it)
@@ -600,9 +605,11 @@ class OverlayService : LifecycleService() {
                 combine(day, repos.vehicle.config(), RoutineStore.routine(ctx)) { d, cost, routine ->
                     // Lucro acima da meta que foi abater os fixos já está no custo fixo (ShiftTrip.fixedExtra).
                     val now = System.currentTimeMillis()
+                    // Custos do dia primeiro: desgaste e meta de custo fixo do dia antes do lucro.
+                    val fill = FixedPlan.fillFor(cost, d.history, d.current, now, java.time.ZoneId.systemDefault())
                     val t = PeriodMath.totals(
                         p.from, p.to, d.current, d.history, d.offers, d.entries, cost.costPerKm,
-                        now, fixedShare = cost.fixedShare,
+                        now, fixedShare = cost.fixedShare, fill = fill,
                     )
                     // Meta do dia de trabalho: parte da mensal pelo peso do dia (folga do outro emprego pesa
                     // mais — `Routines.factor`), ou a do dia da semana, sem mensal.
@@ -610,7 +617,7 @@ class OverlayService : LifecycleService() {
                     val profile = RoutineStore.profile(d.history, cost.costPerKm, routine, date, java.time.ZoneId.systemDefault(), now)
                     val goal = GoalPlan.dayGoal(d.goals, date, Routines.factor(routine, profile), Routines.chance(routine, profile))
                     DayContext(
-                        p, workDay, d.offers, d.entries, cost, goal, fixedDayGoal(cost, d.history, d.current, now),
+                        p, workDay, d.offers, d.entries, cost, goal, fill?.goal?.takeIf { it > 0.005 },
                         commonHours = profile.common?.hours?.takeIf { it > 0 },
                     ) to t
                 }
@@ -673,45 +680,79 @@ class OverlayService : LifecycleService() {
      */
     private fun weekNetNow(): Double? {
         val c = weekContext ?: return null
-        val t = PeriodMath.totals(
-            c.period.from, c.period.to, ShiftTracker.current(this).value, ShiftTracker.history(this).value,
-            c.offers, c.entries, c.cost.costPerKm, System.currentTimeMillis(), fixedShare = c.cost.fixedShare,
-        )
-        return t.net
+        return netNow(c.period, c.offers, c.entries, c.cost)
+    }
+
+    /** Lucro líquido do dia de trabalho agora, lido na hora (mesma conta do "M"): null = ainda sem dados. */
+    private fun dayNetNow(): Double? {
+        val c = dayContext ?: return null
+        return netNow(c.period, c.offers, c.entries, c.cost)
+    }
+
+    /** Lucro líquido do período, com os custos do dia pagos primeiro (`FixedPlan.fillFor`). */
+    private fun netNow(period: Period, offers: List<OfferRecord>, entries: List<FinanceEntry>, cost: VehicleCostConfig): Double {
+        val now = System.currentTimeMillis()
+        val current = ShiftTracker.current(this).value
+        val history = ShiftTracker.history(this).value
+        val fill = FixedPlan.fillFor(cost, history, current, now, java.time.ZoneId.systemDefault())
+        return PeriodMath.totals(
+            period.from, period.to, current, history, offers, entries, cost.costPerKm, now,
+            fixedShare = cost.fixedShare, fill = fill,
+        ).net
     }
 
     /**
-     * Corrida [trip] acabou de terminar com o lucro da **semana** em [netBefore] (sem ela): soma na semana
-     * ou, com a meta da semana batida, o que ela deixa vai **adiantar o custo fixo do mês**
-     * (`GoalAdvance.decide`), até o que ainda falta pagar no mês (`FixedToday.leftNow`) — gravado na
-     * corrida (`ShiftTrip.fixedExtra`). A meta do dia não desvia nada: é só referência (anel e som do "M").
-     * Devolve o valor adiantado (null = somou na semana).
+     * Fração do bruto do dia de trabalho que foi para a meta de custo fixo do dia, agora (paga primeiro,
+     * depois do desgaste — `FixedPlan.dayShare`). Sem custo fixo, a % do Card (0).
      */
-    private fun adviseGoal(trip: ShiftTrip, netBefore: Double): Double? {
-        val w = weekContext ?: return null
-        val rideNet = GoalAdvance.share(trip.price, w.cost.fixedShare)
-        val before = GoalAdvanceStore.book(this).value.stateOf(w.key)
-        val decision = GoalAdvance.decide(netBefore, rideNet, w.goal, before)
+    private fun liveDayShare(): Double {
+        val cost = costConfig ?: return fixedShare
+        val zone = java.time.ZoneId.systemDefault()
+        val current = ShiftTracker.current(this).value
+        val history = ShiftTracker.history(this).value
+        val fill = FixedPlan.fillFor(cost, history, current, System.currentTimeMillis(), zone) ?: return fixedShare
+        return FixedPlan.dayShare(fill, history + listOfNotNull(current), cost.costPerKm, zone)
+    }
+
+    /**
+     * Corrida [trip] acabou de terminar. Ordem do dia (pedido do dono, 06/12/2026): desgaste e custo fixo do
+     * dia primeiro (já na conta do lucro — `FixedPlan.fill`) → lucro do dia até a meta do dia → com a meta
+     * da **semana** também batida, o que a corrida acrescentaria ao lucro do dia vai **adiantar o custo fixo
+     * do mês** (`GoalAdvance.decide` + `GoalAdvance.weekReached`), até o que ainda falta pagar no mês
+     * (`FixedToday.leftNow`) — gravado na corrida (`ShiftTrip.fixedExtra`). Abaixo da meta do dia, a regra
+     * dos 10% repõe o dia até meta + 10%. [dayBefore]/[dayAfter] = lucro do dia sem e com a corrida;
+     * [weekBefore] = lucro da semana sem ela. Devolve o valor adiantado (null = somou no dia).
+     */
+    private fun adviseGoal(trip: ShiftTrip, dayBefore: Double, dayAfter: Double, weekBefore: Double?): Double? {
+        val d = dayContext ?: return null
+        val w = weekContext
+        val rideNet = dayAfter - dayBefore
+        val before = GoalAdvanceStore.book(this).value.stateOf(d.workDay)
+        val decision = GoalAdvance.decide(dayBefore, rideNet, d.goal, before)
         GoalAdvanceStore.update(this) { it.copy(state = decision.state) }
         if (decision.state.refill && !before.refill) {
-            TripLog.add(this, "🎯 Lucro da semana abaixo da meta: corridas voltam a somar na semana até meta + 10%")
+            TripLog.add(this, "🎯 Lucro do dia abaixo da meta: corridas voltam a somar no dia até meta + 10%")
         }
         if (!decision.divert) return null
-        val amount = if (!w.cost.hasFixed) 0.0 else {
+        if (!GoalAdvance.weekReached(weekBefore, w?.goal)) {
+            TripLog.add(this, "🎯 Meta do dia batida, mas a da semana ainda não: a corrida soma no lucro (vai para a semana)")
+            return null
+        }
+        val amount = if (!d.cost.hasFixed) 0.0 else {
             val zone = java.time.ZoneId.systemDefault()
             val now = System.currentTimeMillis()
             val current = ShiftTracker.current(this).value
             val history = ShiftTracker.history(this).value
-            val since = w.cost.ledger.since ?: FixedPlan.startDate(history, current, now, zone)
-            val plan = FixedPlan.today(w.cost.fixedMonthTotal, w.cost.kmBase, history, current, now, zone, since)
-            GoalAdvance.toFixed(rideNet, plan.leftNow(w.cost.fixedShare))
+            val since = d.cost.ledger.since ?: FixedPlan.startDate(history, current, now, zone)
+            val plan = FixedPlan.today(d.cost.fixedMonthTotal, d.cost.kmBase, history, current, now, zone, since, d.cost.costPerKm)
+            GoalAdvance.toFixed(rideNet, plan.leftNow())
         }
         if (amount <= 0.0) {
-            TripLog.add(this, "🎯 Meta da semana batida, mas os custos fixos do mês já estão pagos: a corrida soma no lucro")
+            TripLog.add(this, "🎯 Metas do dia e da semana batidas, mas os custos fixos do mês já estão pagos: a corrida soma no lucro")
             return null
         }
         ShiftTracker.setFixedExtra(this, trip.atMillis, trip.platform, amount)
-        TripLog.add(this, "🛡️ Meta da semana batida: ${ShiftMath.money(amount)} adiantados do custo fixo do mês")
+        TripLog.add(this, "🛡️ Metas do dia e da semana batidas: ${ShiftMath.money(amount)} adiantados do custo fixo do mês")
         return amount
     }
 
@@ -762,17 +803,6 @@ class OverlayService : LifecycleService() {
         /** Horas de um dia comum (`RoutineProfile.common`): base da pergunta "Hoje foi folga?". */
         val commonHours: Double? = null,
     )
-
-    /**
-     * Meta de custo fixo do dia de trabalho (`FixedToday.dayGoal`: o que falta pagar no mês ÷ dias
-     * rodados que faltam); null sem custo fixo.
-     */
-    private fun fixedDayGoal(cost: VehicleCostConfig, history: List<Shift>, current: Shift?, now: Long): Double? {
-        if (!cost.hasFixed) return null
-        val zone = java.time.ZoneId.systemDefault()
-        val since = cost.ledger.since ?: FixedPlan.startDate(history, current, now, zone)
-        return FixedPlan.today(cost.fixedMonthTotal, cost.kmBase, history, current, now, zone, since).dayGoal
-    }
 
     private data class DayInputs(
         val current: Shift?,
@@ -1292,13 +1322,16 @@ class OverlayService : LifecycleService() {
             return
         }
         if (!auto) { matcher.closedOldest(System.currentTimeMillis()); saveTripMemory(force = true) }
-        val netBefore = weekNetNow() // lucro da semana antes desta corrida (decide se ela vai adiantar os fixos)
+        // Lucro do dia e da semana antes desta corrida (decidem se ela vai adiantar os fixos do mês).
+        val dayBefore = dayNetNow()
+        val weekBefore = weekNetNow()
         ShiftTracker.finishPending(this, platform)
-        val advanced = netBefore?.let { adviseGoal(pending, it) }
+        val dayAfter = dayNetNow()
+        val advanced = if (dayBefore != null && dayAfter != null) adviseGoal(pending, dayBefore, dayAfter, weekBefore) else null
         val label = if (previous) "Corrida anterior finalizada" else "Corrida finalizada"
         tripToast(
             if (advanced != null) {
-                "$label ✓ +${ShiftMath.money(pending.price)} · meta da semana batida: ${ShiftMath.money(advanced)} adiantados do custo fixo do mês"
+                "$label ✓ +${ShiftMath.money(pending.price)} · metas batidas: ${ShiftMath.money(advanced)} adiantados do custo fixo do mês"
             } else {
                 "$label ✓ +${ShiftMath.money(pending.price)} no lucro"
             },

@@ -101,7 +101,8 @@ private const val AUTOSAVE_MS = 600L
 
 /**
  * Aba Custos fixos da tela Financeiro: **desgaste** (combustível, manutenção, pneus... — conta a cada km)
- * e **custos fixos do mês** (seguro, financiamento... — uma % do valor de cada corrida finalizada).
+ * e **custos fixos do mês** (seguro, financiamento... — pagos primeiro a cada dia, até a meta de custo
+ * fixo do dia; no Card, uma % média do valor da oferta).
  */
 @Composable
 internal fun FixedCostsTab() {
@@ -138,9 +139,9 @@ internal fun FixedCostsTab() {
  *   trabalho ([KmAverages.before]): a jornada de hoje entra na média a partir de amanhã, para a % dos
  *   fixos (e o lucro do dia) não mudar ao encerrar a jornada;
  * - **rateio dos custos fixos** ([FixedPlan]): fecha o mês que acabou (o último dia rodado completa o
- *   total), calcula a % do dia (o que falta pagar ÷ faturamento que ainda deve entrar no mês), grava em
- *   [VehicleCostConfig.ledger] — de onde Card, jornada, ícone "M" e Financeiro leem — e as jornadas
- *   encerradas do dia passam a usá-lo.
+ *   total), calcula a % média do Card (o que falta pagar ÷ faturamento que ainda deve entrar no mês) e
+ *   grava em [VehicleCostConfig.ledger]; as jornadas encerradas do dia guardam a fração do bruto do dia
+ *   que pagou a meta de custo fixo do dia ([FixedToday.dayShare] — custos do dia pagos primeiro).
  * Chamado ao abrir o app, ao ligar o copiloto, quando uma corrida termina ou a jornada abre/encerra, e
  * ao salvar os custos.
  */
@@ -196,10 +197,13 @@ object FixedCostsSync {
             settled = closing
             m = m.plusMonths(1)
         }
-        val plan = FixedPlan.today(cfg.fixedMonthTotal, cfg.kmBase, ShiftTracker.history(app).value, current, now, zone, since)
+        val plan = FixedPlan.today(
+            cfg.fixedMonthTotal, cfg.kmBase, ShiftTracker.history(app).value, current, now, zone, since, cfg.costPerKm,
+        )
         val ledger = FixedLedger(share = plan.share, since = since, settled = settled)
         if (ledger != cfg.ledger) repos.vehicle.saveLedger(ledger)
-        ShiftTracker.applyCostToday(app, cfg.costPerKm, CostSplit.parts(cfg), plan.share, now, plan.day)
+        // Jornadas encerradas do dia: a fração do bruto do dia que pagou o custo fixo do dia (pago primeiro).
+        ShiftTracker.applyCostToday(app, cfg.costPerKm, CostSplit.parts(cfg), plan.dayShare, now, plan.day)
     }
 
     /**
@@ -220,9 +224,9 @@ object FixedCostsSync {
         if (cfg.hasFixed) {
             val history = ShiftTracker.history(app).value
             val since = cfg.ledger.since ?: FixedPlan.startDate(history, current, now, zone)
-            val plan = FixedPlan.today(cfg.fixedMonthTotal, cfg.kmBase, history, current, now, zone, since)
+            val plan = FixedPlan.today(cfg.fixedMonthTotal, cfg.kmBase, history, current, now, zone, since, cfg.costPerKm)
             val first = maxOf(YearMonth.from(day).atDay(1), since).toEpochDay()
-            GoalAdvance.fromLegacy(book.diversions, first, day.toEpochDay(), plan.leftNow(cfg.fixedShare)).forEach { d ->
+            GoalAdvance.fromLegacy(book.diversions, first, day.toEpochDay(), plan.leftNow()).forEach { d ->
                 val platform = Platform.entries.firstOrNull { it.name == d.platform } ?: return@forEach
                 ShiftTracker.setFixedExtra(app, d.rideAt, platform, d.amount)
             }
@@ -379,7 +383,7 @@ private fun VehicleForm(
         val zone = ZoneId.systemDefault()
         FixedPlan.today(
             c.fixedMonthTotal, c.kmBase, history, openShift, now, zone,
-            saved.ledger.since ?: FixedPlan.startDate(history, openShift, now, zone),
+            saved.ledger.since ?: FixedPlan.startDate(history, openShift, now, zone), c.costPerKm,
         )
     }
 
@@ -549,30 +553,36 @@ private fun VehicleForm(
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
-                    // Fração do valor de cada corrida (0,25 = 25%): a da tela, senão a salva.
+                    // % média do valor das ofertas no Card (0,25 = 25%): a da tela, senão a salva.
                     val fixedNow = fixedPlan?.share ?: config.fixedShare
                     if (config.hasFixed) {
                         Text(
-                            "Custo fixo hoje",
+                            "Custo fixo de hoje",
                             style = MaterialTheme.typography.labelLarge,
                             modifier = Modifier.padding(top = 8.dp),
                         )
                         Text(
-                            "${Format.share(fixedNow)} do valor de cada corrida",
+                            fixedPlan?.dayGoal?.let { Format.brl(it) } ?: "Mês pago ✓",
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
                             fixedPlan?.let { fixedPlanText(it, config.fixedMonthTotal) }
-                                ?: "Custos fixos: ${Format.brl(config.fixedMonthTotal)} por mês, descontados em % do valor " +
-                                    "de cada corrida finalizada.",
+                                ?: "Custos fixos: ${Format.brl(config.fixedMonthTotal)} por mês, pagos primeiro a cada dia.",
                             style = MaterialTheme.typography.bodySmall,
                         )
+                        fixedPlan?.let { cardShareText(it) }?.let {
+                            Text(
+                                it,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
                     }
                     val wear = config.costPerKm * EXAMPLE_KM
                     val example = if (config.hasFixed) {
                         val fixed = EXAMPLE_PRICE * fixedNow
-                        "Ex.: corrida de ${Format.brl(EXAMPLE_PRICE)} com ${EXAMPLE_KM.toInt()} km custa " +
+                        "Ex. no Card: corrida de ${Format.brl(EXAMPLE_PRICE)} com ${EXAMPLE_KM.toInt()} km custa " +
                             "${Format.brl(wear + fixed)} (${Format.brl(wear)} de desgaste + ${Format.brl(fixed)} de fixos)"
                     } else {
                         "Ex.: corrida de ${EXAMPLE_KM.toInt()} km custa ${Format.brl(wear)}"
@@ -595,9 +605,9 @@ private fun VehicleForm(
             color = if (config == null) RedSignal else GreenSignal,
         )
         Text(
-            "O desgaste conta a cada km rodado e os custos fixos em % do valor de cada corrida finalizada — no " +
-                "lucro de cada oferta, no custo da jornada e no valor líquido de Ganhos e gastos. Jornadas de dias " +
-                "anteriores ficam com os custos daquele dia.",
+            "O desgaste conta a cada km rodado. O custo fixo é pago primeiro a cada dia, até o custo fixo de hoje " +
+                "(jornada, ícone M e Ganhos e gastos); no lucro de cada oferta do Card entra a % média. Jornadas de " +
+                "dias anteriores ficam com os custos daquele dia.",
             style = MaterialTheme.typography.bodySmall,
         )
     }
@@ -689,39 +699,56 @@ private const val EXAMPLE_PRICE = 15.0
 private const val EXAMPLE_KM = 10.0
 
 /**
- * "Falta pagar R$ 1.137,00 de R$ 1.500,00 ÷ ~R$ 4.860,00 de corridas até 30/11 (contando as de hoje) =
- * 23,4% do valor de cada corrida finalizada. Corrida de R$ 12 paga R$ 2,81, de R$ 50 paga R$ 11,70…" —
- * a conta do [FixedPlan] em palavras. [total] = custos fixos do mês inteiro.
+ * O custo fixo de hoje em palavras ([FixedPlan], custos do dia pagos primeiro): "Falta pagar R$ 3.733,94 de
+ * R$ 5.145,00 ÷ ~20 dias rodados até 31/12 = R$ 183,50 por dia (anel de fora do M). Hoje: R$ 120,00
+ * pagos…" + a ordem (desgaste e fixo do dia → meta do dia → metas do dia e da semana batidas: adianta o
+ * mês, com a regra dos 10%). [total] = custos fixos do mês inteiro.
  */
 internal fun fixedPlanText(p: FixedToday, total: Double): String {
     val ddMm = DateTimeFormatter.ofPattern("dd/MM")
-    if (p.grossLeft <= 0) return "Informe o faturamento por dia para dividir os custos fixos."
     val start = p.startedOn?.let {
         "Este mês o rateio começou em ${it.format(ddMm)}: ele paga a parte de ${it.format(ddMm)} a " +
             "${p.monthEnd.format(ddMm)} dos ${Format.brl(total)} (${Format.brl(p.monthTotal)}). "
     } ?: ""
-    val left = if (p.remaining <= 0.005) {
-        "Os custos fixos do mês (${Format.brl(p.monthTotal)}) já foram pagos: as próximas corridas não descontam nada até o mês virar."
+    val goal = p.dayGoal
+    val left = if (goal == null) {
+        "Os custos fixos do mês (${Format.brl(p.monthTotal)}) já foram pagos: as corridas não descontam nada até o mês virar."
     } else {
-        "Falta pagar ${Format.brl(p.remaining)} de ${Format.brl(p.monthTotal)} ÷ ~${Format.brl(p.grossLeft)} de corridas " +
-            "até ${p.monthEnd.format(ddMm)} (contando as de hoje) = ${Format.share(p.share)} do valor de cada corrida " +
-            "finalizada. Corrida de ${Format.brl(12.0)} paga ${Format.brl(12.0 * p.share)}, de ${Format.brl(50.0)} paga " +
-            "${Format.brl(50.0 * p.share)}. Faturando menos que o previsto a % sobe, faturando mais ela desce; no fim do " +
-            "mês a soma dá ${Format.brl(p.monthTotal)}."
+        val days = kotlin.math.round(p.workDaysLeft).toInt()
+        val today = if (p.fillToday >= goal - 0.005) {
+            "Hoje: pago ✓."
+        } else {
+            "Hoje: ${Format.brl(p.fillToday)} pagos, faltam ${Format.brl(goal - p.fillToday)}."
+        }
+        "Falta pagar ${Format.brl(p.remaining)} de ${Format.brl(p.monthTotal)} ÷ ~$days dias rodados até " +
+            "${p.monthEnd.format(ddMm)} = ${Format.brl(goal)} por dia (anel de fora do M). $today " +
+            "As corridas pagam primeiro o desgaste dos km e esse custo fixo — até ele encher, o lucro do dia fica " +
+            "em zero, sem ficar negativo. Depois, o lucro vai para a meta do dia; com as metas do dia e da semana " +
+            "batidas, o que passar adianta o custo fixo do mês (se o lucro cair abaixo da meta, as corridas voltam " +
+            "a somar no dia até meta + 10%). Dia fraco deixa a diferença para os próximos dias."
     }
-    // Meta da semana batida (até 05/12/2026, a do dia): o lucro das corridas seguintes adiantou parte dos fixos
-    // (GoalAdvance).
-    val rule = " Isso acontece depois de bater a meta da semana."
     val extra = when {
         p.extraMonth < 0.005 -> ""
         p.extraToday < 0.005 ->
-            " O lucro acima da meta já adiantou ${Format.brl(p.extraBefore)} dos custos fixos deste mês (conta como já pago)." +
-                rule
+            " O lucro acima das metas já adiantou ${Format.brl(p.extraBefore)} dos custos fixos deste mês."
         else ->
-            " O lucro acima da meta adiantou ${Format.brl(p.extraMonth)} dos custos fixos deste mês; os " +
-                "${Format.brl(p.extraToday)} de hoje baixam a % a partir de amanhã." + rule
+            " O lucro acima das metas adiantou ${Format.brl(p.extraMonth)} dos custos fixos deste mês; os " +
+                "${Format.brl(p.extraToday)} de hoje baixam o custo fixo dos próximos dias."
     }
     return start + left + extra
+}
+
+/**
+ * A % média dos fixos que o Card usa no lucro de cada oferta ([FixedToday.share]): "No Card: 58,6% do
+ * valor de cada oferta (R$ 3.733,94 ÷ ~R$ 6.371,06 de corridas até 31/12)…". null = mês pago.
+ */
+internal fun cardShareText(p: FixedToday): String? {
+    if (p.dayGoal == null) return null
+    if (p.grossLeft <= 0) return "Informe o faturamento por dia para o Card descontar os fixos do lucro de cada oferta."
+    val ddMm = DateTimeFormatter.ofPattern("dd/MM")
+    return "No Card: ${Format.share(p.share)} do valor de cada oferta (${Format.brl(p.remaining)} ÷ " +
+        "~${Format.brl(p.grossLeft)} de corridas até ${p.monthEnd.format(ddMm)}) — só uma média para comparar " +
+        "corridas curtas e longas; no dia, o custo fixo é pago primeiro."
 }
 
 /** Marcas do diálogo de nome para custo novo (as linhas usam key ≥ 0). */

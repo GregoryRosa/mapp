@@ -52,6 +52,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import br.com.mapp.MappApp
 import br.com.mapp.core.model.VehicleCostConfig
 import br.com.mapp.core.shift.CategoryShare
+import br.com.mapp.core.shift.FixedPlan
 import br.com.mapp.core.shift.PeriodTotals
 import br.com.mapp.core.shift.Shift
 import br.com.mapp.core.shift.ShiftMath
@@ -97,8 +98,16 @@ fun ShiftHistoryScreen(onBack: () -> Unit) {
     val zone = ZoneId.systemDefault()
     val now = rememberNow()
     val today = LocalDate.now(zone)
-    val rows = shifts.map { it to ShiftMath.summary(it, cost.costPerKm, now, cost.fixedShare) }
-    val openRow = openShift?.let { it to ShiftMath.summary(it, cost.costPerKm, now, cost.fixedShare) }
+    // Custo fixo do dia pago primeiro: as jornadas do dia de trabalho usam a fração do bruto de agora.
+    val fill = FixedPlan.fillFor(cost, shifts, openShift, now, zone)
+    val dayShare = fill?.let { FixedPlan.dayShare(it, shifts + listOfNotNull(openShift), cost.costPerKm, zone) }
+    val summaryOf = { s: Shift ->
+        val live = dayShare != null && fill != null && FixedPlan.dateOf(s.startedAt, zone) == fill.day
+        val shift = if (live && s.costPerKm != null) s.copy(fixedShare = dayShare, fixedPerRide = null) else s
+        ShiftMath.summary(shift, cost.costPerKm, now, if (live) dayShare!! else cost.fixedShare)
+    }
+    val rows = shifts.map { it to summaryOf(it) }
+    val openRow = openShift?.let { it to summaryOf(it) }
     // Cartões do topo = a MESMA conta do ícone "M" e de Financeiro (PeriodMath.totals): jornadas +
     // ganho extra da Uber e lançamentos + corridas aceitas fora de jornada. Antes só somava as jornadas
     // e o ganho, o R$/km e o R$/h ficavam diferentes do "M" quando havia ganho extra no dia.
