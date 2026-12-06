@@ -200,8 +200,8 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
     val workingToday = openShift != null || todayDate in workedDays || todayTotals.rides > 0
     val weight = { d: LocalDate -> GoalPlan.weight(goals, d) }
     val worked = { d: LocalDate -> d in workedDays }
-    // Custos fixos: o ritmo é medido antes deles e o fixo do mês entra uma vez só — o lucro acima da meta
-    // do dia que abateu o fixo (GoalAdvance) não pode puxar a média dos dias seguintes para baixo.
+    // Custos fixos: cada corrida paga a sua parte; com a meta da SEMANA batida, o lucro acima dela adianta o
+    // fixo do mês (GoalAdvance). O ritmo é medido antes dos fixos e o fixo do mês entra uma vez só.
     val costCfg by remember { repos.vehicle.config() }.collectAsStateWithLifecycle(VehicleCostConfig())
     val fixedLeft = if (costCfg.hasFixed && YearMonth.from(todayDate) == yearMonth) {
         val since = costCfg.ledger.since ?: FixedPlan.startDate(shiftHistory, openShift, now, zone)
@@ -211,28 +211,31 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
     } else {
         null
     }
+    // Dia normal (sem os dias fora da curva): ritmo da previsão e conferência da meta no 🚩 Metas.
+    val typicalDay = remember(shiftHistory, costCfg, todayDate) {
+        TypicalDays.of(TypicalDays.days(shiftHistory, costCfg.costPerKm, todayDate, zone, now))
+    }
     val paceFixed = { paid: Double ->
         fixedLeft?.let { (target, left, next) ->
-            PaceFixed(paid, todayTotals.fixedCost, left, target, next, dayGoal = { d -> GoalPlan.dayGoal(goals, d) })
+            PaceFixed(
+                paid, todayTotals.fixedCost, left, target, next,
+                weekGoal = { m -> GoalPlan.weekGoal(goals, m)?.amount }, weekNet = weekTotals.net,
+            )
         }
     }
     val weekForecast = weekProgress?.let {
         GoalPace.forecast(
             it.goal, weekTotals.net, todayTotals.net, GoalPlan.weekDays(monday), todayDate, weight, worked, workingToday, habit,
-            paceFixed(weekTotals.fixedCost), weekTotals.gross, todayTotals.gross,
+            paceFixed(weekTotals.fixedCost), weekTotals.gross, todayTotals.gross, typicalDay,
         )
     }
     val monthForecast = monthProgress?.let {
         GoalPace.forecast(
             it.goal, monthTotals.net, todayTotals.net, GoalPlan.daysOf(yearMonth), todayDate, weight, worked, workingToday, habit,
-            paceFixed(monthTotals.fixedCost), monthTotals.gross, todayTotals.gross,
+            paceFixed(monthTotals.fixedCost), monthTotals.gross, todayTotals.gross, typicalDay,
         )
     }
     val fixedToPay = fixedLeft?.second ?: 0.0
-    // Dia normal (sem os dias fora da curva), para conferir no 🚩 Metas se a meta mensal cabe.
-    val typicalDay = remember(shiftHistory, costCfg, todayDate) {
-        TypicalDays.of(TypicalDays.days(shiftHistory, costCfg.costPerKm, todayDate, zone, now))
-    }
     val monthWorkDays = remember(habit, yearMonth) { TypicalDays.workDaysIn(yearMonth, habit) }
     val monthFixedTotal = if (costCfg.hasFixed) costCfg.fixedMonthTotal else 0.0
     val monthCosts = remember(monthTotals) { CostSplit.breakdown(monthTotals) }
@@ -278,7 +281,9 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
                     totals = weekTotals,
                     goal = weekProgress,
                     goalHint = true,
-                    forecast = weekForecast?.let { forecastText(it, todayDate, fixedToPay) },
+                    forecast = weekForecast?.let { f ->
+                        weekProgress?.let { p -> weekForecastText(f, p, todayDate, fixedToPay, typicalDay != null) }
+                    },
                     noGoalText = "Sem meta da semana: defina a meta mensal na bandeira (ela é dividida pelas semanas).",
                 )
             }
@@ -289,7 +294,9 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
                     totals = monthTotals,
                     goal = monthProgress,
                     goalHint = true,
-                    forecast = monthForecast?.let { forecastText(it, todayDate, fixedToPay) },
+                    forecast = monthForecast?.let { f ->
+                        monthProgress?.let { p -> monthForecastText(f, p, todayDate, fixedLeft, typicalDay != null) }
+                    },
                     footer = {
                         if (!monthCosts.isEmpty) {
                             HorizontalDivider(Modifier.padding(vertical = 4.dp))
@@ -453,42 +460,120 @@ private fun dayTitle(date: LocalDate, today: LocalDate): String {
 }
 
 /**
- * Previsão da meta no card da Semana e do Mês, em duas linhas curtas (pedido do dono, 06/12/2026: as
- * explicações estavam confusas): 🎯 quanto de bruto precisa por dia de trabalho que falta, e o seu
- * ritmo (bruto por dia rodado) com o resultado — bate em tal dia ou fecha com quanto. Valores sem
- * centavos, porque são estimativas. [fixedLeft] = custo fixo do mês que ainda falta pagar.
- * null = meta já batida (o card já diz).
+ * Previsão da meta no card da **Semana** (pedido do dono, 06/12/2026): primeiro a semana, depois as contas
+ * do mês. 🎯 quanto falta e quanto de bruto precisa por dia de trabalho (comparado com o dia normal) e
+ * ✅/⚠️ se, no dia normal, bate e quando — ou com quanto fecha. Batida: o que passar dela vai para as
+ * contas do mês. Valores sem centavos (são estimativas).
  */
-private fun forecastText(f: GoalForecast, today: LocalDate, fixedLeft: Double): String? = when (f) {
-    GoalForecast.Reached -> null
-    GoalForecast.NoPace -> "Ainda sem corridas neste período para calcular o seu ritmo."
-    is GoalForecast.ReachOn -> listOfNotNull(
-        targetLine(f.neededGrossPerDay, f.neededPerDay, f.daysLeft),
-        "✅ Seu ritmo: ${paceText(f.grossPerDay, f.perDay)} → bate ${whenText(f.date, today)}.",
-    ).joinToString("\n")
-    is GoalForecast.Short -> listOfNotNull(
-        when {
-            f.daysLeft == 0 -> null
-            f.outOfReach && fixedLeft >= 0.005 ->
-                "🎯 Não dá mais para bater: o lucro acima da meta do dia está pagando o custo fixo do mês " +
-                    "(faltam ${Format.brlWhole(fixedLeft)})."
-            f.outOfReach -> "🎯 Não dá mais para bater: precisaria de ${amountText(f.neededGrossPerDay, f.neededPerDay)} por dia."
-            else -> targetLine(f.neededGrossPerDay, f.neededPerDay, f.daysLeft)
-        },
-        "⚠️ Seu ritmo: ${paceText(f.grossPerDay, f.perDay)} → fecha com ~${Format.brlWhole(f.projected)} " +
-            "(${Format.brlWhole(f.missing)} abaixo da meta).",
-    ).joinToString("\n")
+private fun weekForecastText(
+    f: GoalForecast,
+    p: GoalProgress,
+    today: LocalDate,
+    fixedLeft: Double,
+    normal: Boolean,
+): String? {
+    val label = if (normal) "seu normal" else "sua média"
+    val pace = if (normal) "No seu dia normal" else "Na sua média"
+    return when (f) {
+        GoalForecast.Reached ->
+            if (fixedLeft >= 0.005) {
+                "✅ Meta da semana batida! O que passar dela vai para as contas do mês (faltam ${Format.brlWhole(fixedLeft)})."
+            } else {
+                "✅ Meta da semana batida! O que passar dela é lucro do mês."
+            }
+        GoalForecast.NoPace -> "Ainda sem corridas para calcular o seu ritmo."
+        is GoalForecast.ReachOn -> listOfNotNull(
+            needLine("🎯 Faltam ${Format.brlWhole(p.remaining)} para a meta da semana: ", f.neededGrossPerDay, f.neededPerDay,
+                f.daysLeft, f.onlyToday, f.grossPerDay, label),
+            "✅ $pace, você bate ${whenText(f.date, today)}.",
+        ).joinToString("\n")
+        is GoalForecast.Short ->
+            if (f.outOfReach) {
+                val amount = amountText(f.neededGrossPerDay, f.neededPerDay)
+                val day = if (f.onlyToday) "hoje" else "por dia"
+                "⚠️ Para bater a semana precisaria de $amount $day — bem acima do $label" +
+                    (f.grossPerDay?.let { " (${Format.brlWhole(it)})." } ?: ".")
+            } else {
+                listOfNotNull(
+                    needLine("🎯 Faltam ${Format.brlWhole(p.remaining)} para a meta da semana: ", f.neededGrossPerDay,
+                        f.neededPerDay, f.daysLeft, f.onlyToday, f.grossPerDay, label),
+                    "⚠️ $pace, fecha a semana com ~${Format.brlWhole(f.projected)} (${Format.brlWhole(f.missing)} abaixo da meta).",
+                ).joinToString("\n")
+            }
+    }
 }
 
-/** "🎯 Para bater: ~R$ 390 de bruto por dia nos ~21 dias de trabalho que faltam." */
-private fun targetLine(neededGross: Double?, neededProfit: Double?, daysLeft: Int): String? {
+/**
+ * Previsão da meta no card do **Mês**: 🧾 quanto das contas do mês (custo fixo) já foi pago e, no dia
+ * normal, quando elas acabam e com quanto de lucro o mês fecha (✅ bate / ⚠️ não bate, com o bruto por
+ * dia que a meta pede). [fixed] = total do mês, quanto falta e o do mês seguinte (null sem fixo).
+ */
+private fun monthForecastText(
+    f: GoalForecast,
+    p: GoalProgress,
+    today: LocalDate,
+    fixed: Triple<Double, Double, Double>?,
+    normal: Boolean,
+): String? {
+    val bills = fixed?.let { (target, left, _) ->
+        if (left < 0.005) {
+            "🧾 Contas do mês pagas ✅ — daqui pra frente é lucro."
+        } else {
+            "🧾 Contas do mês: ${Format.brlWhole(target - left)} de ${Format.brlWhole(target)} pagas."
+        }
+    }
+    val pace = if (normal) "No seu dia normal" else "Na sua média"
+    val label = if (normal) "seu normal" else "sua média"
+    fun payoff(date: LocalDate?): String = when (date) {
+        null -> ""
+        today -> "paga as contas hoje e "
+        else -> "paga as contas até ${shortDate(date)} e "
+    }
+    val goal = Format.brlWhole(p.goal)
+    return when (f) {
+        GoalForecast.Reached -> bills
+        GoalForecast.NoPace -> listOfNotNull(bills, "Ainda sem corridas para calcular o seu ritmo.").joinToString("\n")
+        is GoalForecast.ReachOn -> listOfNotNull(
+            bills,
+            "✅ $pace, ${payoff(f.fixedPaidOn)}fecha o mês com ~${Format.brlWhole(f.projected)} de lucro (meta $goal).",
+        ).joinToString("\n")
+        is GoalForecast.Short -> {
+            val need = if (f.daysLeft > 0 && (f.neededGrossPerDay != null || f.neededPerDay != null)) {
+                ": precisa de ${amountText(f.neededGrossPerDay, f.neededPerDay)} por dia" +
+                    (f.grossPerDay?.let { " ($label: ${Format.brlWhole(it)})" } ?: "")
+            } else {
+                ""
+            }
+            listOfNotNull(
+                bills,
+                "⚠️ $pace, ${payoff(f.fixedPaidOn)}fecha o mês com ~${Format.brlWhole(f.projected)} de lucro " +
+                    "(meta $goal)$need.",
+            ).joinToString("\n")
+        }
+    }
+}
+
+/**
+ * "🎯 Faltam R$ 160 para a meta da semana: mais ~R$ 230 de bruto hoje (seu normal: R$ 400)." —
+ * [prefix] + o bruto que falta por dia de trabalho + o dia normal.
+ */
+private fun needLine(
+    prefix: String,
+    neededGross: Double?,
+    neededProfit: Double?,
+    daysLeft: Int,
+    onlyToday: Boolean,
+    grossPerDay: Double?,
+    label: String,
+): String? {
     if (daysLeft <= 0 || (neededGross == null && neededProfit == null)) return null
     val amount = amountText(neededGross, neededProfit)
-    return if (daysLeft == 1) {
-        "🎯 Para bater: $amount no dia de trabalho que falta."
-    } else {
-        "🎯 Para bater: $amount por dia nos ~$daysLeft dias de trabalho que faltam."
+    val days = when {
+        onlyToday -> "mais $amount hoje"
+        daysLeft == 1 -> "$amount no dia de trabalho que falta"
+        else -> "$amount por dia nos ~$daysLeft dias de trabalho que faltam"
     }
+    return prefix + days + (grossPerDay?.let { " ($label: ${Format.brlWhole(it)})." } ?: ".")
 }
 
 /** "~R$ 390 de bruto" (ou de lucro, sem o bruto). */
@@ -496,14 +581,6 @@ private fun amountText(neededGross: Double?, neededProfit: Double?): String = wh
     neededGross != null -> "~${Format.brlWhole(neededGross.coerceAtLeast(0.0))} de bruto"
     else -> "~${Format.brlWhole((neededProfit ?: 0.0).coerceAtLeast(0.0))} de lucro"
 }
-
-/** "R$ 406 de bruto por dia trabalhado" (o que você tem feito por dia rodado). */
-private fun paceText(grossPerDay: Double?, perDay: Double): String =
-    if (grossPerDay != null) {
-        "${Format.brlWhole(grossPerDay)} de bruto por dia trabalhado"
-    } else {
-        "${Format.brlWhole(perDay)} de lucro por dia trabalhado"
-    }
 
 /** "hoje" / "amanhã" / "em 27/12 (dom)". */
 private fun whenText(date: LocalDate, today: LocalDate): String = when (date) {
@@ -595,7 +672,7 @@ private fun PeriodCard(
             }
             if (goalExtraLine && t.goalExtra >= 0.005) {
                 Text(
-                    "🛡️ Meta batida: ${Format.brl(t.goalExtra)} do lucro acima da meta abatidos do custo fixo do mês " +
+                    "🛡️ Meta da semana batida: ${Format.brl(t.goalExtra)} do lucro acima dela adiantados para o custo fixo do mês " +
                         "(a % dos fixos cai a partir de amanhã)",
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -982,6 +1059,6 @@ private fun GoalsDialog(
  */
 internal fun fixedCostText(t: PeriodTotals): String {
     val byShare = t.fixedShare?.let { " + fixos ${Format.brl(t.fixedCost - t.goalExtra)} (${Format.share(it)} do valor das corridas)" } ?: ""
-    val extra = if (t.goalExtra >= 0.005) " + ${Format.brl(t.goalExtra)} do lucro acima da meta (abatidos dos fixos do mês)" else ""
+    val extra = if (t.goalExtra >= 0.005) " + ${Format.brl(t.goalExtra)} do lucro acima da meta da semana (adiantados para os fixos do mês)" else ""
     return byShare + extra
 }

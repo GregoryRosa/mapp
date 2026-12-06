@@ -663,7 +663,7 @@ private fun ShiftCard(copilotRunning: Boolean) {
                             (t.fixedShare?.let { share ->
                                 " + fixos ${ShiftMath.money(t.fixedCost - t.goalExtra)} (${ShiftMath.num(share * 100, 1)}% do valor das corridas)"
                             } ?: "") +
-                            (if (t.goalExtra >= 0.005) " + ${ShiftMath.money(t.goalExtra)} do lucro acima da meta (abatidos dos fixos do mês)" else "") +
+                            (if (t.goalExtra >= 0.005) " + ${ShiftMath.money(t.goalExtra)} do lucro acima da meta da semana (adiantados para os fixos do mês)" else "") +
                             if (t.expenses > 0) " + gastos lançados ${ShiftMath.money(t.expenses)}" else "",
                         style = dim, color = MappColors.TextDim,
                     )
@@ -673,7 +673,7 @@ private fun ShiftCard(copilotRunning: Boolean) {
                 }
                 if (t.goalExtra >= 0.005) {
                     Text(
-                        "🛡️ Meta batida: ${ShiftMath.money(t.goalExtra)} do lucro acima da meta abatidos do custo fixo do mês",
+                        "🛡️ Meta da semana batida: ${ShiftMath.money(t.goalExtra)} do lucro acima dela adiantados para o custo fixo do mês",
                         style = dim, color = MappColors.Teal,
                     )
                 }

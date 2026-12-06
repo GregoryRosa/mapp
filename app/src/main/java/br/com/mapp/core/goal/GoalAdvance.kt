@@ -5,8 +5,11 @@ import kotlin.math.max
 import kotlin.math.min
 
 /*
- * Meta do dia batida → o lucro das próximas corridas **abate o custo fixo do mês** (pedido do dono em
- * 26/11/2026; em 04/12/2026 trocou o saldo para os dias seguintes por este abatimento). Kotlin puro:
+ * Meta **da semana** batida → o lucro das próximas corridas **adianta o custo fixo do mês** (pedido do dono
+ * em 26/11/2026 com a meta do dia; em 04/12/2026 trocou o saldo para os dias seguintes por este abatimento;
+ * em 06/12/2026 passou a valer a meta da semana — dia → semana → mês, contas pagas primeiro: a meta do dia
+ * virou só referência e a da semana deixou de ficar inalcançável). As regras abaixo são as mesmas, com
+ * "dia" lido como a semana da Uber (o estado fica pela segunda-feira da semana). Kotlin puro:
  * quem decide na hora em que a corrida termina é o OverlayService; o valor fica gravado na própria
  * corrida (`ShiftTrip.fixedExtra`) e o estado da meta do dia em overlay/GoalAdvanceStore.
  *

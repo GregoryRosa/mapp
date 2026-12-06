@@ -111,6 +111,8 @@ class OverlayService : LifecycleService() {
     private var dailyGoal: Double? = null
     /** Dados do dia de trabalho, para refazer o lucro na hora em que uma corrida termina. */
     private var dayContext: DayContext? = null
+    /** Semana da Uber em andamento: a meta dela decide quando o lucro passa a adiantar o custo fixo do mês. */
+    @Volatile private var weekContext: WeekContext? = null
     /** Oferta que já tocou o som de corrida ótima (toca uma vez por oferta). */
     private var greatKey: OfferKey? = null
     /** Oferta que já tocou o aviso de parada (uma vez por oferta). */
@@ -246,6 +248,7 @@ class OverlayService : LifecycleService() {
         }
         startShiftMonitor(loc)
         startDayMonitor()
+        startWeekMonitor()
         startRatesMonitor()
         // Telas lidas enquanto as ofertas do histórico carregam esperam na fila.
         lifecycleScope.launch { OfferBus.tripStages.collect { preload.await(); onTripStage(it) } }
@@ -605,11 +608,43 @@ class OverlayService : LifecycleService() {
     }
 
     /**
-     * Lucro líquido do dia de trabalho agora, lido na hora (o lucro acima da meta que já abateu os
+     * Semana da Uber (seg 4h a seg 4h) em andamento, com as ofertas, lançamentos e a meta dela
+     * (`GoalPlan.weekGoal`): quem decide o adiantamento do custo fixo é a **meta da semana** (pedido do
+     * dono, 06/12/2026: dia → semana → mês, contas pagas primeiro).
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun startWeekMonitor() {
+        val repos = MappApp.repos
+        lifecycleScope.launch {
+            uberWeeks().distinctUntilChanged().flatMapLatest { w ->
+                val monday = ReportMath.dateOf(w.from)
+                combine(
+                    repos.offers.between(w.from, w.to),
+                    repos.finance.entries(w.from, w.to),
+                    repos.finance.goals(),
+                    repos.vehicle.config(),
+                ) { offers, entries, goals, cost ->
+                    WeekContext(w, monday.toEpochDay(), offers, entries, cost, GoalPlan.weekGoal(goals, monday)?.amount)
+                }
+            }.collect { weekContext = it }
+        }
+    }
+
+    /** Semana da Uber de agora, de novo a cada virada (segunda às 4h). */
+    private fun uberWeeks() = flow {
+        while (true) {
+            val week = ReportMath.uberWeek()
+            emit(week)
+            delay((week.to + 1 - System.currentTimeMillis()).coerceAtLeast(0L) + DAY_ROLL_MS)
+        }
+    }
+
+    /**
+     * Lucro líquido da semana da Uber agora, lido na hora (o lucro acima da meta que já adiantou os
      * fixos está no custo): null = ainda sem dados.
      */
-    private fun dayNetNow(): Double? {
-        val c = dayContext ?: return null
+    private fun weekNetNow(): Double? {
+        val c = weekContext ?: return null
         val t = PeriodMath.totals(
             c.period.from, c.period.to, ShiftTracker.current(this).value, ShiftTracker.history(this).value,
             c.offers, c.entries, c.cost.costPerKm, System.currentTimeMillis(), fixedShare = c.cost.fixedShare,
@@ -618,38 +653,49 @@ class OverlayService : LifecycleService() {
     }
 
     /**
-     * Corrida [trip] acabou de terminar com o lucro do dia em [netBefore] (sem ela): soma no dia ou,
-     * com a meta batida, o que ela deixa vai **abater o custo fixo do mês** (`GoalAdvance.decide`), até
-     * o que ainda falta pagar no mês (`FixedToday.leftNow`) — gravado na corrida (`ShiftTrip.fixedExtra`).
-     * Devolve o valor abatido (null = somou no dia).
+     * Corrida [trip] acabou de terminar com o lucro da **semana** em [netBefore] (sem ela): soma na semana
+     * ou, com a meta da semana batida, o que ela deixa vai **adiantar o custo fixo do mês**
+     * (`GoalAdvance.decide`), até o que ainda falta pagar no mês (`FixedToday.leftNow`) — gravado na
+     * corrida (`ShiftTrip.fixedExtra`). A meta do dia não desvia nada: é só referência (anel e som do "M").
+     * Devolve o valor adiantado (null = somou na semana).
      */
     private fun adviseGoal(trip: ShiftTrip, netBefore: Double): Double? {
-        val c = dayContext ?: return null
-        val rideNet = GoalAdvance.share(trip.price, c.cost.fixedShare)
-        val before = GoalAdvanceStore.book(this).value.stateOf(c.workDay)
-        val decision = GoalAdvance.decide(netBefore, rideNet, c.goal, before)
+        val w = weekContext ?: return null
+        val rideNet = GoalAdvance.share(trip.price, w.cost.fixedShare)
+        val before = GoalAdvanceStore.book(this).value.stateOf(w.key)
+        val decision = GoalAdvance.decide(netBefore, rideNet, w.goal, before)
         GoalAdvanceStore.update(this) { it.copy(state = decision.state) }
         if (decision.state.refill && !before.refill) {
-            TripLog.add(this, "🎯 Lucro abaixo da meta: corridas voltam a somar no dia até meta + 10%")
+            TripLog.add(this, "🎯 Lucro da semana abaixo da meta: corridas voltam a somar na semana até meta + 10%")
         }
         if (!decision.divert) return null
-        val amount = if (!c.cost.hasFixed) 0.0 else {
+        val amount = if (!w.cost.hasFixed) 0.0 else {
             val zone = java.time.ZoneId.systemDefault()
             val now = System.currentTimeMillis()
             val current = ShiftTracker.current(this).value
             val history = ShiftTracker.history(this).value
-            val since = c.cost.ledger.since ?: FixedPlan.startDate(history, current, now, zone)
-            val plan = FixedPlan.today(c.cost.fixedMonthTotal, c.cost.kmBase, history, current, now, zone, since)
-            GoalAdvance.toFixed(rideNet, plan.leftNow(c.cost.fixedShare))
+            val since = w.cost.ledger.since ?: FixedPlan.startDate(history, current, now, zone)
+            val plan = FixedPlan.today(w.cost.fixedMonthTotal, w.cost.kmBase, history, current, now, zone, since)
+            GoalAdvance.toFixed(rideNet, plan.leftNow(w.cost.fixedShare))
         }
         if (amount <= 0.0) {
-            TripLog.add(this, "🎯 Meta batida, mas os custos fixos do mês já estão pagos: a corrida soma no lucro do dia")
+            TripLog.add(this, "🎯 Meta da semana batida, mas os custos fixos do mês já estão pagos: a corrida soma no lucro")
             return null
         }
         ShiftTracker.setFixedExtra(this, trip.atMillis, trip.platform, amount)
-        TripLog.add(this, "🛡️ Meta batida: ${ShiftMath.money(amount)} abatidos do custo fixo do mês")
+        TripLog.add(this, "🛡️ Meta da semana batida: ${ShiftMath.money(amount)} adiantados do custo fixo do mês")
         return amount
     }
+
+    /** Semana da Uber usada na decisão do adiantamento ([key] = segunda, dia epoch). */
+    private data class WeekContext(
+        val period: Period,
+        val key: Long,
+        val offers: List<OfferRecord>,
+        val entries: List<FinanceEntry>,
+        val cost: VehicleCostConfig,
+        val goal: Double?,
+    )
 
     /** Dados do dia de trabalho usados pelo ícone "M" e pela decisão do adiantamento. */
     private data class DayContext(
@@ -1192,13 +1238,13 @@ class OverlayService : LifecycleService() {
             return
         }
         if (!auto) { matcher.closedOldest(System.currentTimeMillis()); saveTripMemory(force = true) }
-        val netBefore = dayNetNow() // lucro do dia antes desta corrida (decide se ela vai abater os fixos)
+        val netBefore = weekNetNow() // lucro da semana antes desta corrida (decide se ela vai adiantar os fixos)
         ShiftTracker.finishPending(this, platform)
         val advanced = netBefore?.let { adviseGoal(pending, it) }
         val label = if (previous) "Corrida anterior finalizada" else "Corrida finalizada"
         tripToast(
             if (advanced != null) {
-                "$label ✓ +${ShiftMath.money(pending.price)} · meta batida: ${ShiftMath.money(advanced)} abatidos do custo fixo do mês"
+                "$label ✓ +${ShiftMath.money(pending.price)} · meta da semana batida: ${ShiftMath.money(advanced)} adiantados do custo fixo do mês"
             } else {
                 "$label ✓ +${ShiftMath.money(pending.price)} no lucro"
             },
