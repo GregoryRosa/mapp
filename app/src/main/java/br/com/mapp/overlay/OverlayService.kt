@@ -68,6 +68,9 @@ import br.com.mapp.core.shift.ShiftMath
 import br.com.mapp.core.shift.ShiftTrip
 import br.com.mapp.finance.FixedCostsSync
 import br.com.mapp.finance.Period
+import br.com.mapp.finance.RoutineStore
+import br.com.mapp.core.repo.Goals
+import br.com.mapp.core.goal.Routines
 import br.com.mapp.finance.ReportMath
 import br.com.mapp.maps.LocationProvider
 import br.com.mapp.maps.PinStore
@@ -122,6 +125,7 @@ class OverlayService : LifecycleService() {
     private var notice: NoticeView? = null
     /** Pergunta "Quem cancelou?" depois de uma busca cancelada (taxa de cancelamento da Uber). */
     private var cancelAsk: CancelAskView? = null
+    private var offDayAsk: OffDayAskView? = null
     private var profiles: List<FilterProfile> = emptyList()
     private var activeProfile: FilterProfile = FilterProfile()
 
@@ -582,17 +586,24 @@ class OverlayService : LifecycleService() {
                     repos.finance.entries(p.from, p.to),
                     repos.finance.goals(),
                 ) { current, history, offers, entries, goals ->
-                    // Meta do dia de trabalho: parte da mensal (ou a do dia da semana, sem mensal).
-                    DayInputs(current, history, offers, entries, GoalPlan.dayGoal(goals, ReportMath.dateOf(p.from)))
+                    DayInputs(current, history, offers, entries, goals)
                 }
-                combine(day, repos.vehicle.config()) { d, cost ->
+                combine(day, repos.vehicle.config(), RoutineStore.routine(ctx)) { d, cost, routine ->
                     // Lucro acima da meta que foi abater os fixos já está no custo fixo (ShiftTrip.fixedExtra).
                     val now = System.currentTimeMillis()
                     val t = PeriodMath.totals(
                         p.from, p.to, d.current, d.history, d.offers, d.entries, cost.costPerKm,
                         now, fixedShare = cost.fixedShare,
                     )
-                    DayContext(p, workDay, d.offers, d.entries, cost, d.goal, fixedDayGoal(cost, d.history, d.current, now)) to t
+                    // Meta do dia de trabalho: parte da mensal pelo peso do dia (folga do outro emprego pesa
+                    // mais — `Routines.factor`), ou a do dia da semana, sem mensal.
+                    val date = ReportMath.dateOf(p.from)
+                    val profile = RoutineStore.profile(d.history, cost.costPerKm, routine, date, java.time.ZoneId.systemDefault(), now)
+                    val goal = GoalPlan.dayGoal(d.goals, date, Routines.factor(routine, profile))
+                    DayContext(
+                        p, workDay, d.offers, d.entries, cost, goal, fixedDayGoal(cost, d.history, d.current, now),
+                        commonHours = profile.common?.hours?.takeIf { it > 0 },
+                    ) to t
                 }
             }.collect { (c, totals) ->
                 dayContext = c
@@ -603,6 +614,7 @@ class OverlayService : LifecycleService() {
                 val goalSound = celebrateGoal(workDate, totals.net, c.goal)
                 // As duas metas na mesma corrida: o som do fixo vem depois do da meta, sem cortá-lo.
                 celebrateFixed(workDate, totals.fixedCost, c.fixedGoal, if (goalSound) BOTH_GOALS_GAP_MS else 0L)
+                maybeAskOffDay(workDate, totals.hours, c.commonHours)
             }
         }
     }
@@ -619,12 +631,18 @@ class OverlayService : LifecycleService() {
             uberWeeks().distinctUntilChanged().flatMapLatest { w ->
                 val monday = ReportMath.dateOf(w.from)
                 combine(
-                    repos.offers.between(w.from, w.to),
-                    repos.finance.entries(w.from, w.to),
+                    combine(repos.offers.between(w.from, w.to), repos.finance.entries(w.from, w.to)) { o, e -> o to e },
                     repos.finance.goals(),
                     repos.vehicle.config(),
-                ) { offers, entries, goals, cost ->
-                    WeekContext(w, monday.toEpochDay(), offers, entries, cost, GoalPlan.weekGoal(goals, monday)?.amount)
+                    RoutineStore.routine(this@OverlayService),
+                    ShiftTracker.history(this@OverlayService),
+                ) { (offers, entries), goals, cost, routine, history ->
+                    // Meta da semana pelo peso dos dias (folgas do outro emprego pesam mais).
+                    val zone = java.time.ZoneId.systemDefault()
+                    val now = System.currentTimeMillis()
+                    val today = java.time.LocalDate.now(zone)
+                    val factor = Routines.factor(routine, RoutineStore.profile(history, cost.costPerKm, routine, today, zone, now))
+                    WeekContext(w, monday.toEpochDay(), offers, entries, cost, GoalPlan.weekGoal(goals, monday, factor)?.amount)
                 }
             }.collect { weekContext = it }
         }
@@ -687,6 +705,30 @@ class OverlayService : LifecycleService() {
         return amount
     }
 
+    /**
+     * Com outro emprego, rodando muito mais que num dia comum num dia não marcado como folga
+     * (`Routines.shouldAsk`): pergunta uma vez por dia "Hoje foi folga do outro emprego?". Sim = marca a
+     * folga no calendário do 🚩 Metas (`RoutineStore`).
+     */
+    private fun maybeAskOffDay(day: java.time.LocalDate, hours: Double, commonHours: Double?) {
+        val routine = RoutineStore.routine(this).value
+        if (!Routines.shouldAsk(routine, day, hours, commonHours, RoutineStore.askedDay(this))) return
+        val h = host ?: return
+        RoutineStore.setAskedDay(this, day)
+        val ask = offDayAsk ?: OffDayAskView(h).also { offDayAsk = it }
+        ask.ask(hours) { yes ->
+            when (yes) {
+                true -> {
+                    RoutineStore.set(this, RoutineStore.routine(this).value.withOff(day, true))
+                    TripLog.add(this, "📅 Folga do outro emprego marcada em $day (respondeu Sim)")
+                    toast("📅 Folga marcada: o dia conta como folga nas metas")
+                }
+                false -> TripLog.add(this, "📅 Não foi folga em $day (respondeu Não)")
+                null -> TripLog.add(this, "📅 Pergunta da folga sem resposta em $day")
+            }
+        }
+    }
+
     /** Semana da Uber usada na decisão do adiantamento ([key] = segunda, dia epoch). */
     private data class WeekContext(
         val period: Period,
@@ -707,6 +749,8 @@ class OverlayService : LifecycleService() {
         val goal: Double?,
         /** Meta de custo fixo do dia (`FixedToday.dayGoal`): anel mais de fora do "M". */
         val fixedGoal: Double? = null,
+        /** Horas de um dia comum (`RoutineProfile.common`): base da pergunta "Hoje foi folga?". */
+        val commonHours: Double? = null,
     )
 
     /**
@@ -725,7 +769,7 @@ class OverlayService : LifecycleService() {
         val history: List<Shift>,
         val offers: List<OfferRecord>,
         val entries: List<FinanceEntry>,
-        val goal: Double?,
+        val goals: Goals,
     )
 
     /** Emite agora e logo depois de cada meia-noite (o dia do calendário mudou). */
@@ -1373,6 +1417,8 @@ class OverlayService : LifecycleService() {
         notice = null
         cancelAsk?.destroy()
         cancelAsk = null
+        offDayAsk?.destroy()
+        offDayAsk = null
         host = null
         voice?.shutdown()
         voice = null
@@ -1511,6 +1557,8 @@ class OverlayService : LifecycleService() {
         notice = null
         cancelAsk?.destroy()
         cancelAsk = null
+        offDayAsk?.destroy()
+        offDayAsk = null
         host = next
         if (next == null) {
             Log.w(TAG, "Sem leitor nem permissão de sobreposição; ícone e cartão não exibidos")

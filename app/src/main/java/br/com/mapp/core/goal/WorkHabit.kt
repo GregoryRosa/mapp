@@ -52,14 +52,16 @@ object WorkDays {
      * (poucas semanas não decidem sozinhas). Menos de [MIN_HISTORY_DAYS] desde o 1º dia rodado =
      * [WorkHabit.EVERY_DAY].
      */
-    fun habit(worked: Set<LocalDate>, today: LocalDate): WorkHabit {
+    fun habit(worked: Set<LocalDate>, today: LocalDate, exclude: (LocalDate) -> Boolean = { false }): WorkHabit {
         val end = today.minusDays(1)
         val first = worked.filter { it <= end }.minOrNull() ?: return WorkHabit.EVERY_DAY
         val start = maxOf(first, today.minusDays(WINDOW_DAYS))
         val span = ChronoUnit.DAYS.between(start, end) + 1
         if (span < MIN_HISTORY_DAYS) return WorkHabit.EVERY_DAY
-        val window = (0 until span).map { start.plusDays(it) }
-        val rate = window.count { it in worked }.toDouble() / span
+        // [exclude] = folgas do outro emprego: ficam fora do costume dos dias comuns (têm chance própria).
+        val window = (0 until span).map { start.plusDays(it) }.filterNot(exclude)
+        if (window.isEmpty()) return WorkHabit.EVERY_DAY
+        val rate = window.count { it in worked }.toDouble() / window.size
         val chances = DayOfWeek.values().associateWith { wd ->
             val days = window.filter { it.dayOfWeek == wd }
             (days.count { it in worked } + rate) / (days.size + 1)

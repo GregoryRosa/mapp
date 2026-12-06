@@ -4,6 +4,7 @@ package br.com.mapp.finance
 
 import br.com.mapp.ui.Routes
 import br.com.mapp.ui.SupportTab
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -83,6 +84,10 @@ import br.com.mapp.core.goal.GoalPace
 import br.com.mapp.core.goal.GoalPlan
 import br.com.mapp.core.goal.WeekGoals
 import br.com.mapp.core.goal.PaceFixed
+import br.com.mapp.core.goal.Routine
+import br.com.mapp.core.goal.RoutineOutlook
+import br.com.mapp.core.goal.RoutineProfile
+import br.com.mapp.core.goal.Routines
 import br.com.mapp.core.goal.TypicalDay
 import br.com.mapp.core.goal.TypicalDays
 import br.com.mapp.core.goal.WorkDays
@@ -189,20 +194,28 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
     // Meta da semana = a meta mensal dividida pelas semanas (ou a soma das metas dos dias, sem mensal).
     val monday = ReportMath.dateOf(week.from, zone)
     val yearMonth = YearMonth.from(ReportMath.dateOf(month.from, zone))
-    val weekGoal = remember(goals, monday) { GoalPlan.weekGoal(goals, monday) }
+    val shiftHistory by remember { ShiftTracker.history(ctx) }.collectAsStateWithLifecycle()
+    val costCfg by remember { repos.vehicle.config() }.collectAsStateWithLifecycle(VehicleCostConfig())
+    // Rotina (🚩 Metas → Sua rotina): folgas do outro emprego rendem mais e levam uma parte maior da meta.
+    val routine by remember { RoutineStore.routine(ctx) }.collectAsStateWithLifecycle()
+    val profile = remember(shiftHistory, costCfg, routine, todayDate) {
+        RoutineStore.profile(shiftHistory, costCfg.costPerKm, routine, todayDate, zone, now)
+    }
+    val factor = remember(routine, profile) { Routines.factor(routine, profile) }
+    val weekGoal = remember(goals, monday, factor) { GoalPlan.weekGoal(goals, monday, factor) }
     val weekProgress = ReportMath.goalProgress(weekTotals.net, weekGoal?.amount)
     val monthProgress = ReportMath.goalProgress(monthTotals.net, goals.monthly)
     // Em que dia bate a meta no ritmo atual (ou quanto fica faltando). Ritmo = lucro por DIA RODADO
-    // (folga não puxa a média); os dias que faltam contam pelo costume de cada dia da semana.
-    val shiftHistory by remember { ShiftTracker.history(ctx) }.collectAsStateWithLifecycle()
+    // (folga não puxa a média); os dias comuns que faltam contam pelo costume de cada dia da semana e as
+    // folgas marcadas pela chance de rodar nelas.
     val workedDays = remember(shiftHistory, openShift) { WorkDays.of(shiftHistory + listOfNotNull(openShift), zone) }
-    val habit = remember(workedDays, todayDate) { WorkDays.habit(workedDays, todayDate) }
+    val habit = remember(workedDays, todayDate, routine) { WorkDays.habit(workedDays, todayDate, routine::isOff) }
     val workingToday = openShift != null || todayDate in workedDays || todayTotals.rides > 0
-    val weight = { d: LocalDate -> GoalPlan.weight(goals, d) }
+    val weight = { d: LocalDate -> GoalPlan.weight(goals, d, factor) }
     val worked = { d: LocalDate -> d in workedDays }
+    val outlook = if (routine.otherJob) RoutineOutlook(routine::isOff, profile.off, profile.offWorkRate) else null
     // Custos fixos: cada corrida paga a sua parte; com a meta da SEMANA batida, o lucro acima dela adianta o
     // fixo do mês (GoalAdvance). O ritmo é medido antes dos fixos e o fixo do mês entra uma vez só.
-    val costCfg by remember { repos.vehicle.config() }.collectAsStateWithLifecycle(VehicleCostConfig())
     val fixedLeft = if (costCfg.hasFixed && YearMonth.from(todayDate) == yearMonth) {
         val since = costCfg.ledger.since ?: FixedPlan.startDate(shiftHistory, openShift, now, zone)
         val target = FixedPlan.monthTarget(costCfg.fixedMonthTotal, yearMonth, since)
@@ -211,32 +224,36 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
     } else {
         null
     }
-    // Dia normal (sem os dias fora da curva): ritmo da previsão e conferência da meta no 🚩 Metas.
-    val typicalDay = remember(shiftHistory, costCfg, todayDate) {
-        TypicalDays.of(TypicalDays.days(shiftHistory, costCfg.costPerKm, todayDate, zone, now))
-    }
+    // Dia normal (sem os dias fora da curva) — com outro emprego, o dia comum (as folgas têm média própria).
+    val typicalDay = profile.common
     val paceFixed = { paid: Double ->
         fixedLeft?.let { (target, left, next) ->
             PaceFixed(
                 paid, todayTotals.fixedCost, left, target, next,
-                weekGoal = { m -> GoalPlan.weekGoal(goals, m)?.amount }, weekNet = weekTotals.net,
+                weekGoal = { m -> GoalPlan.weekGoal(goals, m, factor)?.amount }, weekNet = weekTotals.net,
             )
         }
     }
     val weekForecast = weekProgress?.let {
         GoalPace.forecast(
             it.goal, weekTotals.net, todayTotals.net, GoalPlan.weekDays(monday), todayDate, weight, worked, workingToday, habit,
-            paceFixed(weekTotals.fixedCost), weekTotals.gross, todayTotals.gross, typicalDay,
+            paceFixed(weekTotals.fixedCost), weekTotals.gross, todayTotals.gross, typicalDay, outlook,
         )
     }
     val monthForecast = monthProgress?.let {
         GoalPace.forecast(
             it.goal, monthTotals.net, todayTotals.net, GoalPlan.daysOf(yearMonth), todayDate, weight, worked, workingToday, habit,
-            paceFixed(monthTotals.fixedCost), monthTotals.gross, todayTotals.gross, typicalDay,
+            paceFixed(monthTotals.fixedCost), monthTotals.gross, todayTotals.gross, typicalDay, outlook,
         )
     }
     val fixedToPay = fixedLeft?.second ?: 0.0
-    val monthWorkDays = remember(habit, yearMonth) { TypicalDays.workDaysIn(yearMonth, habit) }
+    val monthWorkDays = remember(habit, yearMonth, routine) { TypicalDays.workDaysIn(yearMonth, habit, routine::isOff) }
+    // Folgas marcadas no mês × chance de rodar nelas (para a conferência da meta no 🚩 Metas).
+    val monthOffDays = if (routine.otherJob) {
+        GoalPlan.daysOf(yearMonth).count(routine::isOff) * profile.offWorkRate
+    } else {
+        0.0
+    }
     val monthFixedTotal = if (costCfg.hasFixed) costCfg.fixedMonthTotal else 0.0
     val monthCosts = remember(monthTotals) { CostSplit.breakdown(monthTotals) }
     // Meses fechados (dia 1 ao último dia), do mais recente para trás; só os que tiveram movimento.
@@ -261,7 +278,7 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
                     subtitle = null,
                     totals = dayTotals,
                     // Com meta mensal, a parte dela no dia (igual à semana); sem ela, a meta do dia.
-                    goal = ReportMath.goalProgress(dayTotals.net, GoalPlan.dayGoal(goals, date)),
+                    goal = ReportMath.goalProgress(dayTotals.net, GoalPlan.dayGoal(goals, date, factor)),
                     goalExtraLine = true,
                     goalHint = true,
                     titleActions = {
@@ -365,6 +382,12 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
             typical = typicalDay,
             workDays = monthWorkDays,
             fixedTotal = monthFixedTotal,
+            routine = routine,
+            profile = profile,
+            offDays = monthOffDays,
+            factor = factor,
+            today = todayDate,
+            onRoutine = { RoutineStore.set(ctx, it) },
             onDismiss = onGoalsDone,
             onSave = { g ->
                 scope.launch { repos.finance.saveGoals(g) }
@@ -484,7 +507,7 @@ private fun weekForecastText(
         GoalForecast.NoPace -> "Ainda sem corridas para calcular o seu ritmo."
         is GoalForecast.ReachOn -> listOfNotNull(
             needLine("🎯 Faltam ${Format.brlWhole(p.remaining)} para a meta da semana: ", f.neededGrossPerDay, f.neededPerDay,
-                f.daysLeft, f.onlyToday, f.grossPerDay, label),
+                f.daysLeft, f.onlyToday, f.grossPerDay, label, f.neededGrossOffDay, f.offDaysLeft, f.commonDaysLeft),
             "✅ $pace, você bate ${whenText(f.date, today)}.",
         ).joinToString("\n")
         is GoalForecast.Short ->
@@ -496,7 +519,8 @@ private fun weekForecastText(
             } else {
                 listOfNotNull(
                     needLine("🎯 Faltam ${Format.brlWhole(p.remaining)} para a meta da semana: ", f.neededGrossPerDay,
-                        f.neededPerDay, f.daysLeft, f.onlyToday, f.grossPerDay, label),
+                        f.neededPerDay, f.daysLeft, f.onlyToday, f.grossPerDay, label,
+                        f.neededGrossOffDay, f.offDaysLeft, f.commonDaysLeft),
                     "⚠️ $pace, fecha a semana com ~${Format.brlWhole(f.projected)} (${Format.brlWhole(f.missing)} abaixo da meta).",
                 ).joinToString("\n")
             }
@@ -553,7 +577,10 @@ private fun monthForecastText(
                 f.outOfReach ->
                     "🎯 Para bater a meta precisaria de ${amountText(f.neededGrossPerDay, f.neededPerDay)} por dia — " +
                         "bem acima do $label."
-                else -> needLine("🎯 Para bater a meta: ", f.neededGrossPerDay, f.neededPerDay, f.daysLeft, f.onlyToday, null, label)
+                else -> needLine(
+                    "🎯 Para bater a meta: ", f.neededGrossPerDay, f.neededPerDay, f.daysLeft, f.onlyToday, null, label,
+                    f.neededGrossOffDay, f.offDaysLeft, f.commonDaysLeft,
+                )
             }
             listOfNotNull(
                 bills,
@@ -576,8 +603,24 @@ private fun needLine(
     onlyToday: Boolean,
     grossPerDay: Double?,
     label: String,
+    offGross: Double? = null,
+    offLeft: Int = 0,
+    commonLeft: Int = 0,
 ): String? {
     if (daysLeft <= 0 || (neededGross == null && neededProfit == null)) return null
+    // Com folgas do outro emprego pela frente: um valor para o dia comum e outro para a folga.
+    if (offLeft > 0 && offGross != null) {
+        val offAmount = "~${Format.brlWhole(offGross.coerceAtLeast(0.0))}"
+        val folgas = if (offLeft == 1) "1 folga" else "$offLeft folgas"
+        return if (commonLeft > 0) {
+            val comuns = if (commonLeft == 1) "1 dia comum" else "$commonLeft dias comuns"
+            prefix + "${amountText(neededGross, neededProfit)} nos dias comuns e $offAmount nas folgas (faltam $comuns e $folgas)."
+        } else if (offLeft == 1) {
+            prefix + "$offAmount de bruto na folga que falta."
+        } else {
+            prefix + "$offAmount de bruto por folga nas $folgas que faltam."
+        }
+    }
     val amount = amountText(neededGross, neededProfit)
     val days = when {
         onlyToday -> "mais $amount hoje"
@@ -868,11 +911,146 @@ private fun EntryDialog(initial: FinanceEntry?, onDismiss: () -> Unit, onSave: (
 }
 
 /**
+ * 🚩 Metas → **Sua rotina** (pedido do dono, 06/12/2026): só Uber ou Uber + outro emprego. Com outro
+ * emprego, o calendário de folgas (toque no dia para marcar/desmarcar; salva na hora) — a escala dele muda
+ * de grupo todo mês, então cada folga é marcada à mão. O MApp separa o dia comum do dia de folga e mostra o
+ * que aprendeu de cada um.
+ */
+@Composable
+private fun RoutineSection(routine: Routine, profile: RoutineProfile, today: LocalDate, onRoutine: (Routine) -> Unit) {
+    SectionTitle("Sua rotina")
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(
+            selected = !routine.otherJob,
+            onClick = { onRoutine(routine.copy(otherJob = false)) },
+            label = { Text("Só Uber") },
+        )
+        FilterChip(
+            selected = routine.otherJob,
+            onClick = { onRoutine(routine.copy(otherJob = true)) },
+            label = { Text("Uber + outro emprego") },
+        )
+    }
+    if (!routine.otherJob) return
+    Text(
+        "Toque nos dias de folga do outro emprego (passados e os que você já sabe). Folga em que você roda vira " +
+            "\"dia de folga\", com média própria; folga sem rodar é descanso e não conta. Salva na hora.",
+        style = MaterialTheme.typography.bodySmall,
+    )
+    OffDaysCalendar(routine, today) { d -> onRoutine(routine.toggle(d)) }
+    val common = profile.common
+    val off = profile.off
+    Text(
+        listOfNotNull(
+            common?.let { "Dia comum: ~${hoursText(it.hours)} · ${Format.brlWhole(it.gross)} de bruto" },
+            off?.let { "Folga: ~${hoursText(it.hours)} · ${Format.brlWhole(it.gross)} de bruto" }
+                ?: "Folga: marque as folgas passadas para o MApp aprender quanto você faz nelas",
+            if (off != null && profile.offWorkRate < 1.0) {
+                "Roda em ${(profile.offWorkRate * 100).toInt()}% das folgas"
+            } else {
+                null
+            },
+        ).joinToString("\n"),
+        style = MaterialTheme.typography.bodySmall,
+        fontWeight = FontWeight.SemiBold,
+        color = MappColors.Teal,
+    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "Perguntar \"Hoje foi folga?\" quando eu rodar bem mais que o normal",
+            Modifier.weight(1f),
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Switch(checked = routine.askOffDay, onCheckedChange = { onRoutine(routine.copy(askOffDay = it)) })
+    }
+}
+
+/** "6 h" / "10,5 h". */
+private fun hoursText(h: Double): String =
+    if (h >= 9.95 || h % 1.0 < 0.05) "${Math.round(h)} h" else "%.1f h".format(h).replace('.', ',')
+
+/** Calendário do mês para marcar as folgas: toque = marca/desmarca; ‹ › troca o mês. */
+@Composable
+private fun OffDaysCalendar(routine: Routine, today: LocalDate, onToggle: (LocalDate) -> Unit) {
+    var shown by remember { mutableStateOf(YearMonth.from(today)) }
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { shown = shown.minusMonths(1) }) { Text("‹") }
+            Text(
+                shown.month.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.forLanguageTag("pt-BR"))
+                    .replaceFirstChar { it.uppercase() } + " ${shown.year}",
+                Modifier.weight(1f),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            TextButton(onClick = { shown = shown.plusMonths(1) }) { Text("›") }
+        }
+        Row(Modifier.fillMaxWidth()) {
+            listOf("S", "T", "Q", "Q", "S", "S", "D").forEach {
+                Text(
+                    it,
+                    Modifier.weight(1f),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MappColors.TextDim,
+                )
+            }
+        }
+        val first = shown.atDay(1)
+        val cells: List<LocalDate?> = List(first.dayOfWeek.value - 1) { null } +
+            (1..shown.lengthOfMonth()).map { shown.atDay(it) }
+        cells.chunked(7).forEach { week ->
+            Row(Modifier.fillMaxWidth()) {
+                week.forEach { d ->
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(36.dp)
+                            .padding(2.dp)
+                            .then(
+                                if (d == null) Modifier else Modifier
+                                    .background(
+                                        if (d in routine.offDays) MappColors.Teal else Color.Transparent,
+                                        androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+                                    )
+                                    .clickable { onToggle(d) },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (d != null) {
+                            Text(
+                                d.dayOfMonth.toString(),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = if (d == today) FontWeight.Bold else FontWeight.Normal,
+                                color = when {
+                                    d in routine.offDays -> MappColors.Navy
+                                    d == today -> MappColors.Teal
+                                    else -> MappColors.Text
+                                },
+                            )
+                        }
+                    }
+                }
+                repeat(7 - week.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
+/**
  * Embaixo da meta mensal no 🚩 Metas (pedido do dono, 06/12/2026): o dia normal dele (média dos últimos 30
  * dias sem os dias fora da curva) e se a meta digitada cabe nele, para não pôr uma meta inviável.
  */
 @Composable
-private fun MonthGoalCheckText(goal: Double?, typical: TypicalDay?, workDays: Double, fixedTotal: Double) {
+private fun MonthGoalCheckText(
+    goal: Double?,
+    typical: TypicalDay?,
+    workDays: Double,
+    fixedTotal: Double,
+    off: TypicalDay? = null,
+    offDays: Double = 0.0,
+) {
     if (typical == null) {
         Text(
             "Para conferir se a meta cabe no seu dia normal, o MApp precisa de pelo menos " +
@@ -887,23 +1065,33 @@ private fun MonthGoalCheckText(goal: Double?, typical: TypicalDay?, workDays: Do
         1 -> "; 1 dia fora da curva não entra"
         else -> "; ${typical.outliers} dias fora da curva não entram"
     }
-    val possible = typical.margin * workDays - fixedTotal
+    val withOff = off != null && offDays > 0
+    val c0 = TypicalDays.check(0.0, typical, workDays, fixedTotal, off, offDays)
+    val possible = c0.possible
+    val dayName = if (withOff) "dia comum" else "dia normal"
+    val offText = if (withOff && off != null) {
+        "; folga: ${Format.brlWhole(off.gross)} de bruto (média de ${off.days} folgas)"
+    } else {
+        ""
+    }
+    val daysText = if (withOff) "~$days dias comuns e ~${Math.round(offDays)} folgas" else "~$days dias"
     Text(
-        "📊 Seu dia normal: ${Format.brlWhole(typical.gross)} de bruto, ${Format.brlWhole(typical.margin)} depois do " +
-            "desgaste (média de ${typical.days} dias$outliers). Rodando ~$days dias no mês" +
+        "📊 Seu $dayName: ${Format.brlWhole(typical.gross)} de bruto, ${Format.brlWhole(typical.margin)} depois do " +
+            "desgaste (média de ${typical.days} dias$outliers)$offText. Rodando $daysText no mês" +
             (if (fixedTotal > 0) " e pagando ${Format.brlWhole(fixedTotal)} de custo fixo" else "") +
             ", sobra ~${Format.brlWhole(possible.coerceAtLeast(0.0))} de lucro.",
         style = MaterialTheme.typography.bodySmall,
     )
     if (goal == null) return
-    val c = TypicalDays.check(goal, typical, workDays, fixedTotal)
+    val c = TypicalDays.check(goal, typical, workDays, fixedTotal, off, offDays)
+    val need = "~${Format.brlWhole(c.neededGross)} de bruto por $dayName" +
+        (c.neededGrossOff?.let { " e ~${Format.brlWhole(it)} por folga" } ?: "")
+    val normal = "seu normal: ${Format.brlWhole(typical.gross)}" + (if (withOff && off != null) " e ${Format.brlWhole(off.gross)}" else "")
     Text(
         if (c.fits) {
-            "✅ A meta de ${Format.brlWhole(goal)} cabe: pede ~${Format.brlWhole(c.neededGross)} de bruto por dia " +
-                "(seu normal: ${Format.brlWhole(typical.gross)})."
+            "✅ A meta de ${Format.brlWhole(goal)} cabe: pede $need ($normal)."
         } else {
-            "⚠️ A meta de ${Format.brlWhole(goal)} passa do seu normal: pede ~${Format.brlWhole(c.neededGross)} de " +
-                "bruto por dia (seu normal: ${Format.brlWhole(typical.gross)})." +
+            "⚠️ A meta de ${Format.brlWhole(goal)} passa do seu normal: pede $need ($normal)." +
                 (if (possible > 0) " Até ~${Format.brlWhole(possible)} cabe." else "")
         },
         style = MaterialTheme.typography.bodySmall,
@@ -920,6 +1108,12 @@ private fun GoalsDialog(
     typical: TypicalDay?,
     workDays: Double,
     fixedTotal: Double,
+    routine: Routine,
+    profile: RoutineProfile,
+    offDays: Double,
+    factor: (LocalDate) -> Double,
+    today: LocalDate,
+    onRoutine: (Routine) -> Unit,
     onDismiss: () -> Unit,
     onSave: (Goals) -> Unit,
 ) {
@@ -934,7 +1128,7 @@ private fun GoalsDialog(
     val dayGoal = Format.parse(dayValue)?.takeIf { it > 0 }
     // A meta mensal que está sendo digitada, dividida pelas semanas do mês (pesando as metas dos dias).
     val monthlyPreview = preview.copy(monthly = Format.parse(monthly)?.takeIf { it > 0 })
-    val slices = remember(monthlyPreview, month) { GoalPlan.monthWeeks(monthlyPreview, month) }
+    val slices = remember(monthlyPreview, month, factor) { GoalPlan.monthWeeks(monthlyPreview, month, factor) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Metas de lucro") },
@@ -954,8 +1148,12 @@ private fun GoalsDialog(
                     "Vale nos dias sem meta própria. Deixe em branco para não usar meta.",
                     style = MaterialTheme.typography.bodySmall,
                 )
+                RoutineSection(routine, profile, today, onRoutine)
                 MoneyField("Meta mensal", monthly, { monthly = it })
-                MonthGoalCheckText(Format.parse(monthly)?.takeIf { it > 0 }, typical, workDays, fixedTotal)
+                MonthGoalCheckText(
+                    Format.parse(monthly)?.takeIf { it > 0 }, typical, workDays, fixedTotal,
+                    off = profile.off.takeIf { routine.otherJob }, offDays = offDays,
+                )
                 if (slices.isNotEmpty()) {
                     Text(
                         "Por semana em $monthLabel (seg a dom, como a Uber):",
@@ -981,7 +1179,12 @@ private fun GoalsDialog(
                             "Dividida pelo peso da meta de cada dia (dia de meta maior leva mais). "
                         } else {
                             "Dividida igual pelos dias do mês. "
-                        }) + "Semana que vira o mês soma a parte de cada mês. A meta de cada dia (seção Hoje " +
+                        }) +
+                            (if (routine.otherJob && profile.offFactor > 1.0) {
+                                "Folga do outro emprego vale ~${"%.1f".format(profile.offFactor).replace('.', ',')} dias comuns. "
+                            } else {
+                                ""
+                            }) + "Semana que vira o mês soma a parte de cada mês. A meta de cada dia (seção Hoje " +
                             "e anel do ícone M) também sai da meta mensal, do mesmo jeito; as metas por dia " +
                             "abaixo viram o peso de cada dia.",
                         style = MaterialTheme.typography.bodySmall,
