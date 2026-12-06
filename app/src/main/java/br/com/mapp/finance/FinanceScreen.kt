@@ -538,16 +538,27 @@ private fun monthForecastText(
             "✅ $pace, ${payoff(f.fixedPaidOn)}fecha o mês com ~${Format.brlWhole(f.projected)} de lucro (meta $goal).",
         ).joinToString("\n")
         is GoalForecast.Short -> {
-            val need = if (f.daysLeft > 0 && (f.neededGrossPerDay != null || f.neededPerDay != null)) {
-                ": precisa de ${amountText(f.neededGrossPerDay, f.neededPerDay)} por dia" +
-                    (f.grossPerDay?.let { " ($label: ${Format.brlWhole(it)})" } ?: "")
-            } else {
-                ""
+            // Três linhas (pedido do dono, 06/12/2026): contas, como o mês fecha no dia normal e o que a meta pede.
+            val gross = f.grossPerDay?.let { " (${Format.brlWhole(it)} de bruto)" } ?: ""
+            val bills2 = f.fixedPaidOn?.let { d ->
+                val dm = "%02d/%02d".format(d.dayOfMonth, d.monthValue)
+                when {
+                    d == today -> "as contas terminam hoje e "
+                    d == d.withDayOfMonth(d.lengthOfMonth()) -> "as contas só terminam em $dm e "
+                    else -> "as contas terminam em $dm e "
+                }
+            } ?: ""
+            val target = when {
+                f.daysLeft <= 0 || (f.neededGrossPerDay == null && f.neededPerDay == null) -> null
+                f.outOfReach ->
+                    "🎯 Para bater a meta precisaria de ${amountText(f.neededGrossPerDay, f.neededPerDay)} por dia — " +
+                        "bem acima do $label."
+                else -> needLine("🎯 Para bater a meta: ", f.neededGrossPerDay, f.neededPerDay, f.daysLeft, f.onlyToday, null, label)
             }
             listOfNotNull(
                 bills,
-                "⚠️ $pace, ${payoff(f.fixedPaidOn)}fecha o mês com ~${Format.brlWhole(f.projected)} de lucro " +
-                    "(meta $goal)$need.",
+                "⚠️ $pace$gross, ${bills2}o mês fecha com ~${Format.brlWhole(f.projected)} de lucro — abaixo da meta de $goal.",
+                target,
             ).joinToString("\n")
         }
     }
