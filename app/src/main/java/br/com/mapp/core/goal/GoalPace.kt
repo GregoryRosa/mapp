@@ -375,17 +375,17 @@ object GoalPace {
          */
         fun needed(goal: Double, todayChance: Double, hint: Double): Double? {
             fun net(x: Double) = run(x, todayChance, todayChance, goal).net
-            if (net(0.0) >= goal - EPS) return 0.0
+            if (net(0.0) >= goal) return 0.0
             var hi = max(1.0, hint)
             var guard = 0
-            while (net(hi) < goal - EPS) {
+            while (net(hi) < goal) {
                 hi *= 2
                 if (++guard > 40) return null
             }
             var lo = 0.0
             repeat(60) {
                 val mid = (lo + hi) / 2
-                if (net(mid) >= goal - EPS) hi = mid else lo = mid
+                if (net(mid) >= goal) hi = mid else lo = mid
             }
             return hi
         }
