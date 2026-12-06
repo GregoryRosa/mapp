@@ -1050,6 +1050,7 @@ private fun MonthGoalCheckText(
     fixedTotal: Double,
     off: TypicalDay? = null,
     offDays: Double = 0.0,
+    onUse: ((Double) -> Unit)? = null,
 ) {
     if (typical == null) {
         Text(
@@ -1068,6 +1069,8 @@ private fun MonthGoalCheckText(
     val withOff = off != null && offDays > 0
     val c0 = TypicalDays.check(0.0, typical, workDays, fixedTotal, off, offDays)
     val possible = c0.possible
+    // Meta que cabe no histórico, em dezenas redondas para baixo (243 → 240).
+    val realistic = Math.floor(possible / 10.0) * 10.0
     val dayName = if (withOff) "dia comum" else "dia normal"
     val offText = if (withOff && off != null) {
         "; folga: ${Format.brlWhole(off.gross)} de bruto (média de ${off.days} folgas)"
@@ -1091,13 +1094,25 @@ private fun MonthGoalCheckText(
         if (c.fits) {
             "✅ A meta de ${Format.brlWhole(goal)} cabe: pede $need ($normal)."
         } else {
-            "⚠️ A meta de ${Format.brlWhole(goal)} passa do seu normal: pede $need ($normal)." +
-                (if (possible > 0) " Até ~${Format.brlWhole(possible)} cabe." else "")
+            "⚠️ A meta de ${Format.brlWhole(goal)} passa do seu normal: pede $need ($normal).\n" +
+                if (realistic > 0) {
+                    "💡 Meta que dá para bater pelo seu histórico: até ${Format.brlWhole(realistic)} por mês."
+                } else {
+                    "💡 No seu normal, o mês só cobre as contas: nenhuma meta de lucro cabe." +
+                        (if (c0.neededGross.isFinite()) {
+                            " Só para pagar os custos fixos precisa de ~${Format.brlWhole(c0.neededGross)} de bruto por $dayName."
+                        } else {
+                            ""
+                        })
+                }
         },
         style = MaterialTheme.typography.bodySmall,
         fontWeight = FontWeight.SemiBold,
         color = if (c.fits) MappColors.Profit else MappColors.Loss,
     )
+    if (!c.fits && realistic > 0 && onUse != null) {
+        TextButton(onClick = { onUse(realistic) }) { Text("Usar ${Format.brlWhole(realistic)} como meta mensal") }
+    }
 }
 
 @Composable
@@ -1153,6 +1168,7 @@ private fun GoalsDialog(
                 MonthGoalCheckText(
                     Format.parse(monthly)?.takeIf { it > 0 }, typical, workDays, fixedTotal,
                     off = profile.off.takeIf { routine.otherJob }, offDays = offDays,
+                    onUse = { monthly = Format.input(it) },
                 )
                 if (slices.isNotEmpty()) {
                     Text(
