@@ -7,14 +7,14 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.YearMonth
 
-/** Um dia rodado: bruto e o que sobra dele depois do desgaste dos km (antes dos custos fixos). */
-data class WorkedDay(val date: LocalDate, val gross: Double, val margin: Double)
+/** Um dia rodado: bruto, o que sobra dele depois do desgaste dos km (antes dos custos fixos) e as horas. */
+data class WorkedDay(val date: LocalDate, val gross: Double, val margin: Double, val hours: Double = 0.0)
 
 /**
  * O dia de trabalho normal: médias dos dias rodados que **não** ficaram fora da curva. [days] = dias que
  * entraram na média; [outliers] = dias fora da curva (bem acima ou bem abaixo do normal) que ficaram de fora.
  */
-data class TypicalDay(val gross: Double, val margin: Double, val days: Int, val outliers: Int)
+data class TypicalDay(val gross: Double, val margin: Double, val days: Int, val outliers: Int, val hours: Double = 0.0)
 
 /**
  * A meta do mês cabe no dia normal? [possible] = lucro líquido que o dia normal dá no mês ([TypicalDay.margin]
@@ -27,6 +27,8 @@ data class MonthGoalCheck(
     val fixed: Double,
     val possible: Double,
     val neededGross: Double,
+    /** Com folgas do outro emprego: bruto por folga que a meta pede (null sem folgas). */
+    val neededGrossOff: Double? = null,
 ) {
     val fits: Boolean get() = possible >= goal - 0.005
 }
@@ -61,15 +63,15 @@ object TypicalDays {
                 val sums = list.map { ShiftMath.summary(it, costPerKm, now) }
                 val gross = sums.sumOf { it.revenue }
                 val wear = sums.sumOf { it.cost - it.fixedCost }
-                WorkedDay(date, gross, gross - wear)
+                WorkedDay(date, gross, gross - wear, sums.sumOf { it.hours })
             }
             .sortedBy { it.date }
     }
 
-    /** Dia normal: média dos dias com bruto entre [LOW] e [HIGH] vezes a mediana. null = menos de [MIN_DAYS]. */
-    fun of(days: List<WorkedDay>): TypicalDay? {
+    /** Dia normal: média dos dias com bruto entre [LOW] e [HIGH] vezes a mediana. null = menos de [minDays]. */
+    fun of(days: List<WorkedDay>, minDays: Int = MIN_DAYS): TypicalDay? {
         val withRides = days.filter { it.gross > 0 }
-        if (withRides.size < MIN_DAYS) return null
+        if (withRides.size < minDays || withRides.isEmpty()) return null
         val median = median(withRides.map { it.gross })
         val kept = withRides.filter { it.gross >= median * LOW && it.gross <= median * HIGH }
         if (kept.isEmpty()) return null
@@ -78,6 +80,7 @@ object TypicalDays {
             margin = kept.sumOf { it.margin } / kept.size,
             days = kept.size,
             outliers = withRides.size - kept.size,
+            hours = kept.sumOf { it.hours } / kept.size,
         )
     }
 
@@ -86,15 +89,27 @@ object TypicalDays {
      * costume) e [fixed] de custo fixo do mês. Bruto por dia que a meta pede = (meta + fixo) ÷ dias, na
      * proporção bruto/sobra do dia normal.
      */
-    fun check(goal: Double, typical: TypicalDay, workDays: Double, fixed: Double): MonthGoalCheck {
-        val possible = typical.margin * workDays - fixed
-        val neededMargin = if (workDays > 0) (goal + fixed) / workDays else Double.POSITIVE_INFINITY
-        val rate = if (typical.gross > 0 && typical.margin > 0) typical.margin / typical.gross else 1.0
-        return MonthGoalCheck(goal, typical, workDays, fixed, possible, neededMargin / rate)
+    fun check(
+        goal: Double,
+        typical: TypicalDay,
+        workDays: Double,
+        fixed: Double,
+        off: TypicalDay? = null,
+        offDays: Double = 0.0,
+    ): MonthGoalCheck {
+        // Com folgas do outro emprego: [offDays] folgas rodadas no mês, cada uma rendendo o dia de folga [off].
+        val base = typical.margin * workDays + (off?.margin ?: 0.0) * offDays
+        val possible = base - fixed
+        // Quantas vezes o dia normal (comum e folga juntos) a meta pede.
+        val k = if (base > 0) (goal + fixed) / base else Double.POSITIVE_INFINITY
+        val neededGross = if (typical.margin > 0) k * typical.gross else Double.POSITIVE_INFINITY
+        val neededOff = off?.takeIf { offDays > 0 }?.let { k * it.gross }
+        return MonthGoalCheck(goal, typical, workDays, fixed, possible, neededGross, neededOff)
     }
 
-    /** Dias rodados que se espera no mês, pelo costume de cada dia da semana. */
-    fun workDaysIn(month: YearMonth, habit: WorkHabit): Double = GoalPlan.daysOf(month).sumOf { habit.chance(it) }
+    /** Dias rodados que se espera no mês, pelo costume de cada dia da semana ([exclude] = folgas, à parte). */
+    fun workDaysIn(month: YearMonth, habit: WorkHabit, exclude: (LocalDate) -> Boolean = { false }): Double =
+        GoalPlan.daysOf(month).filterNot(exclude).sumOf { habit.chance(it) }
 
     private fun median(values: List<Double>): Double {
         val s = values.sorted()

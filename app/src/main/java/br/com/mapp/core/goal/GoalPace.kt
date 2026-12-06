@@ -18,17 +18,23 @@ object GoalPlan {
     /** Algum dia tem meta (geral ou própria)? Sem isso, todos os dias pesam igual. */
     fun hasDayGoals(goals: Goals): Boolean = WeekGoals.valid(goals.daily) != null || WeekGoals.hasOwn(goals)
 
-    /** Peso do dia na divisão da meta e no ritmo. */
-    fun weight(goals: Goals, date: LocalDate): Double =
-        if (hasDayGoals(goals)) WeekGoals.goalFor(goals, date) ?: 0.0 else 1.0
+    /** Sem rotina: todo dia pesa 1 na divisão da meta mensal. */
+    val NO_FACTOR: (LocalDate) -> Double = { 1.0 }
+
+    /**
+     * Peso do dia na divisão da meta e no ritmo. [factor] = peso da rotina (`Routines.factor`: folga do
+     * outro emprego rende mais e leva uma parte maior da meta mensal; dia comum = 1).
+     */
+    fun weight(goals: Goals, date: LocalDate, factor: (LocalDate) -> Double = NO_FACTOR): Double =
+        (if (hasDayGoals(goals)) WeekGoals.goalFor(goals, date) ?: 0.0 else 1.0) * factor(date)
 
     /** Parte da meta mensal que cabe em [date] (null = sem meta mensal). */
-    fun monthShare(goals: Goals, date: LocalDate): Double? {
+    fun monthShare(goals: Goals, date: LocalDate, factor: (LocalDate) -> Double = NO_FACTOR): Double? {
         val monthly = WeekGoals.valid(goals.monthly) ?: return null
         val days = daysOf(YearMonth.from(date))
-        val total = days.sumOf { weight(goals, it) }
+        val total = days.sumOf { weight(goals, it, factor) }
         // Nenhum dia com meta no mês: divide igual.
-        return if (total > 0) monthly * weight(goals, date) / total else monthly / days.size
+        return if (total > 0) monthly * weight(goals, date, factor) / total else monthly / days.size
     }
 
     /**
@@ -36,8 +42,8 @@ object GoalPlan {
      * semana, pesando as metas de cada dia da semana); sem mensal, a meta do dia ([WeekGoals.goalFor]).
      * null = sem meta. Com metas por dia, dia sem meta própria nem geral pesa zero: fica sem meta.
      */
-    fun dayGoal(goals: Goals, date: LocalDate): Double? =
-        if (WeekGoals.valid(goals.monthly) != null) monthShare(goals, date)?.takeIf { it > 0 }
+    fun dayGoal(goals: Goals, date: LocalDate, factor: (LocalDate) -> Double = NO_FACTOR): Double? =
+        if (WeekGoals.valid(goals.monthly) != null) monthShare(goals, date, factor)?.takeIf { it > 0 }
         else WeekGoals.goalFor(goals, date)
 
     /** De onde veio a meta da semana. */
@@ -49,10 +55,10 @@ object GoalPlan {
      * Meta da semana que começa na segunda [monday]: soma das partes da meta mensal dos 7 dias (semana
      * que vira o mês soma a parte de cada mês). Sem meta mensal, soma das metas dos dias. null = nenhuma.
      */
-    fun weekGoal(goals: Goals, monday: LocalDate): WeekGoal? {
+    fun weekGoal(goals: Goals, monday: LocalDate, factor: (LocalDate) -> Double = NO_FACTOR): WeekGoal? {
         val days = weekDays(monday)
         if (WeekGoals.valid(goals.monthly) != null) {
-            return WeekGoal(days.sumOf { monthShare(goals, it) ?: 0.0 }, WeekSource.MONTHLY)
+            return WeekGoal(days.sumOf { monthShare(goals, it, factor) ?: 0.0 }, WeekSource.MONTHLY)
         }
         val sum = days.sumOf { WeekGoals.goalFor(goals, it) ?: 0.0 }
         return if (sum > 0) WeekGoal(sum, WeekSource.DAILY) else null
@@ -64,11 +70,11 @@ object GoalPlan {
     }
 
     /** A meta mensal dividida pelas semanas que tocam o mês (só a parte do mês; somam a meta). */
-    fun monthWeeks(goals: Goals, month: YearMonth): List<WeekSlice> {
+    fun monthWeeks(goals: Goals, month: YearMonth, factor: (LocalDate) -> Double = NO_FACTOR): List<WeekSlice> {
         if (WeekGoals.valid(goals.monthly) == null) return emptyList()
         return daysOf(month)
             .groupBy { mondayOf(it) }
-            .map { (_, days) -> WeekSlice(days.first(), days.last(), days.sumOf { monthShare(goals, it) ?: 0.0 }) }
+            .map { (_, days) -> WeekSlice(days.first(), days.last(), days.sumOf { monthShare(goals, it, factor) ?: 0.0 }) }
     }
 
     fun mondayOf(date: LocalDate): LocalDate = date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
@@ -108,6 +114,10 @@ sealed interface GoalForecast {
         val fixedPaidOn: LocalDate? = null,
         /** O único dia de trabalho que falta é hoje. */
         val onlyToday: Boolean = false,
+        /** Com folgas do outro emprego: bruto por folga que fecha a meta e quantas folgas/dias comuns faltam. */
+        val neededGrossOffDay: Double? = null,
+        val offDaysLeft: Int = 0,
+        val commonDaysLeft: Int = 0,
     ) : GoalForecast
 
     /**
@@ -136,6 +146,10 @@ sealed interface GoalForecast {
         val fixedPaidOn: LocalDate? = null,
         /** O único dia de trabalho que falta é hoje. */
         val onlyToday: Boolean = false,
+        /** Com folgas do outro emprego: bruto por folga que fecha a meta e quantas folgas/dias comuns faltam. */
+        val neededGrossOffDay: Double? = null,
+        val offDaysLeft: Int = 0,
+        val commonDaysLeft: Int = 0,
     ) : GoalForecast
 
     companion object {
@@ -212,8 +226,12 @@ object GoalPace {
         gross: Double? = null,
         todayGross: Double = 0.0,
         typical: TypicalDay? = null,
+        routine: RoutineOutlook? = null,
     ): GoalForecast {
         if (achieved >= goal) return GoalForecast.Reached
+        // Folga marcada do outro emprego: chance de rodar nela; dia comum: o costume.
+        val isOff: (LocalDate) -> Boolean = routine?.isOff ?: { _: LocalDate -> false }
+        val chance: (LocalDate) -> Double = { d -> if (routine != null && isOff(d)) routine.offChance else habit.chance(d) }
         val inPeriod = today in days
         // Lucro de hoje (negativo = só custo até agora). O dos dias anteriores é o resto do período.
         // Com fixos, tudo medido antes deles (lucro + fixo pago).
@@ -228,7 +246,7 @@ object GoalPace {
         val todayChance = when {
             !inPeriod -> 0.0
             workingToday -> 1.0
-            else -> habit.chance(today)
+            else -> chance(today)
         }
         val normal = typical?.takeIf { it.margin > 0 }
 
@@ -272,8 +290,11 @@ object GoalPace {
             return GoalForecast.NoPace
         }
         // Dia normal (média sem os dias fora da curva, `TypicalDays`): é ele o ritmo dos dias que faltam.
+        // Com folgas, o peso médio é o dos dias comuns: a folga rende o peso dela (`Routines.factor`) a mais.
+        val commonDays = days.filterNot(isOff).ifEmpty { days }
+        val meanCommonW = commonDays.map(w).average().takeIf { it > 0 } ?: 1.0
         if (normal != null) {
-            val meanW = days.map(w).average().takeIf { it > 0 } ?: 1.0
+            val meanW = meanCommonW
             ratio = normal.margin / meanW
             perDayMargin = normal.margin
             todayUnits = 0.0
@@ -284,27 +305,45 @@ object GoalPace {
             }
         }
 
-        val sim = Simulation(achieved, today, inPeriod, future, w, habit, fixed)
+        val sim = Simulation(achieved, today, inPeriod, future, w, chance, fixed)
         val projection = sim.run(ratio, todayUnits, todayChance, goal)
         // Parte justa dos fixos por dia rodado no mês (para o lucro médio): total ÷ dias rodados do mês.
-        val fixedPerDay = fixed?.let { fairFixedPerDay(it, today, todayChance, worked, habit) } ?: 0.0
+        val fixedPerDay = fixed?.let { fairFixedPerDay(it, today, todayChance, worked, chance) } ?: 0.0
         val perDay = perDayMargin - fixedPerDay
         val grossPerDay = normal?.gross
             ?: gross?.takeIf { workedDays > 0 }?.let { (if (countsToday) it else it - todayGross) / workedDays }
         // Dias que ainda deve rodar, contando hoje inteiro (ainda dá para rodar mais): pelo costume.
-        val futureChance = future.sumOf { habit.chance(it) }
+        val futureChance = future.sumOf { chance(it) }
         val expected = todayChance + futureChance
         val left = if (expected <= 0.0) 0 else Math.round(expected).toInt().coerceAtLeast(1)
         val onlyToday = left == 1 && todayChance > 0 && futureChance < 0.5
         // Quanto precisa a mais por dia rodado (hoje conta como dia inteiro): a mesma simulação.
         val needRatio = if (left > 0) sim.needed(goal, todayChance, ratio) else null
-        val avgWeight = (todayChance * (if (inPeriod) w(today) else 0.0) + future.sumOf { w(it) * habit.chance(it) }) /
-            expected.coerceAtLeast(1e-9)
-        val neededMargin = needRatio?.let { it * avgWeight }
+        // Peso médio dos dias que faltam, separado entre dias comuns e folgas (sem folgas: todos são comuns).
+        fun unit(off: Boolean): Double? {
+            val todayPart = if (inPeriod && isOff(today) == off) todayChance else 0.0
+            val rest = future.filter { isOff(it) == off }
+            val n = todayPart + rest.sumOf { chance(it) }
+            if (n <= 0) return null
+            return (todayPart * w(today) + rest.sumOf { w(it) * chance(it) }) / n
+        }
+        val commonUnit = unit(false) ?: meanCommonW
+        val offUnit = if (routine != null) unit(true) else null
+        val neededMargin = needRatio?.let { it * commonUnit }
         // Bruto que dá esse lucro antes dos fixos: na proporção do dia normal (ou do período).
         val marginRate = normal?.let { it.margin / it.gross }
             ?: gross?.takeIf { it > 0 && margin > 0 }?.let { margin / it }
         val neededGross = if (neededMargin != null && marginRate != null && marginRate > 0) neededMargin / marginRate else null
+        val offRate = routine?.off?.takeIf { it.gross > 0 && it.margin > 0 }?.let { it.margin / it.gross } ?: marginRate
+        val neededGrossOff = if (needRatio != null && offUnit != null && offRate != null && offRate > 0) {
+            needRatio * offUnit / offRate
+        } else {
+            null
+        }
+        val offLeft = if (routine == null) 0 else
+            (if (inPeriod && isOff(today) && todayChance > 0) 1 else 0) + future.count(isOff)
+        val commonExpected = (if (inPeriod && !isOff(today)) todayChance else 0.0) + future.filterNot(isOff).sumOf { chance(it) }
+        val commonLeft = if (commonExpected <= 0) 0 else Math.round(commonExpected).toInt().coerceAtLeast(1)
         projection.reachedOn?.let {
             return GoalForecast.ReachOn(
                 it, perDay, workedDays, grossPerDay, fixedPerDay,
@@ -314,6 +353,9 @@ object GoalPace {
                 projected = projection.net,
                 fixedPaidOn = projection.fixedPaidOn,
                 onlyToday = onlyToday,
+                neededGrossOffDay = neededGrossOff,
+                offDaysLeft = offLeft,
+                commonDaysLeft = commonLeft,
             )
         }
         return GoalForecast.Short(
@@ -331,6 +373,9 @@ object GoalPace {
                 (neededMargin == null || (perDayMargin > 0 && neededMargin > GoalForecast.OUT_OF_REACH * perDayMargin)),
             fixedPaidOn = projection.fixedPaidOn,
             onlyToday = onlyToday,
+            neededGrossOffDay = neededGrossOff,
+            offDaysLeft = offLeft,
+            commonDaysLeft = commonLeft,
         )
     }
 
@@ -340,11 +385,11 @@ object GoalPace {
         today: LocalDate,
         todayChance: Double,
         worked: (LocalDate) -> Boolean,
-        habit: WorkHabit,
+        chance: (LocalDate) -> Double,
     ): Double {
         val month = YearMonth.from(today)
         val before = (1 until today.dayOfMonth).count { worked(month.atDay(it)) }
-        val after = (today.dayOfMonth + 1..month.lengthOfMonth()).sumOf { habit.chance(month.atDay(it)) }
+        val after = (today.dayOfMonth + 1..month.lengthOfMonth()).sumOf { chance(month.atDay(it)) }
         val days = before + todayChance + after
         return if (days > 0) f.monthTarget / days else 0.0
     }
@@ -363,7 +408,7 @@ object GoalPace {
         val inPeriod: Boolean,
         val future: List<LocalDate>,
         val w: (LocalDate) -> Double,
-        val habit: WorkHabit,
+        val chance: (LocalDate) -> Double,
         val fixed: PaceFixed?,
     ) {
         /** Chance somada de rodar de [from] até o fim do mês dele. */
@@ -371,7 +416,7 @@ object GoalPace {
             val end = YearMonth.from(from).atEndOfMonth()
             var d = from
             var sum = 0.0
-            while (d <= end) { sum += habit.chance(d); d = d.plusDays(1) }
+            while (d <= end) { sum += chance(d); d = d.plusDays(1) }
             return sum
         }
 
@@ -422,7 +467,7 @@ object GoalPace {
                     month = YearMonth.from(d)
                     left = if (fixed != null && month == todayMonth.plusMonths(1)) fixed.nextMonthTarget else 0.0
                 }
-                val c = habit.chance(d)
+                val c = chance(d)
                 val monday = GoalPlan.mondayOf(d)
                 val before = weekNet[monday] ?: 0.0
                 if (c > 0) {
