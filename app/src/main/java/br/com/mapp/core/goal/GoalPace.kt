@@ -10,8 +10,8 @@ import kotlin.math.min
 
 /**
  * Divisão da meta mensal pelos dias e pelas semanas (seg a dom, como a semana de ganhos da Uber).
- * Cada dia pesa a meta dele ([WeekGoals.goalFor]: a do dia da semana ou a geral); sem metas por dia,
- * todos os dias pesam igual. Dia sem meta, com outras metas por dia definidas, pesa zero (folga).
+ * Só os dias que você costuma rodar levam parte da meta (pela chance de rodar em cada um); a folga do
+ * outro emprego pesa mais. Metas por dia antigas ([WeekGoals.goalFor]) ainda viram o peso de cada dia.
  */
 object GoalPlan {
 
@@ -28,23 +28,60 @@ object GoalPlan {
     fun weight(goals: Goals, date: LocalDate, factor: (LocalDate) -> Double = NO_FACTOR): Double =
         (if (hasDayGoals(goals)) WeekGoals.goalFor(goals, date) ?: 0.0 else 1.0) * factor(date)
 
-    /** Parte da meta mensal que cabe em [date] (null = sem meta mensal). */
-    fun monthShare(goals: Goals, date: LocalDate, factor: (LocalDate) -> Double = NO_FACTOR): Double? {
+    /** Sem costume: todo dia conta como dia rodado na divisão da meta mensal. */
+    val ALWAYS: (LocalDate) -> Double = { 1.0 }
+
+    /**
+     * Meta de um dia rodado de peso 1 no mês (null = sem meta mensal): a meta mensal dividida pelos dias
+     * que você **costuma rodar** — cada dia conta pela chance de rodar nele ([chance]: `Routines.chance`,
+     * o costume de cada dia da semana; folga do outro emprego pela chance de rodar na folga) e pelo peso.
+     * Pedido do dono, 06/12/2026: dia em que quase nunca roda não leva parte da meta.
+     */
+    fun unitGoal(
+        goals: Goals,
+        month: YearMonth,
+        factor: (LocalDate) -> Double = NO_FACTOR,
+        chance: (LocalDate) -> Double = ALWAYS,
+    ): Double? {
         val monthly = WeekGoals.valid(goals.monthly) ?: return null
-        val days = daysOf(YearMonth.from(date))
-        val total = days.sumOf { weight(goals, it, factor) }
-        // Nenhum dia com meta no mês: divide igual.
-        return if (total > 0) monthly * weight(goals, date, factor) / total else monthly / days.size
+        val days = daysOf(month)
+        val total = days.sumOf { weight(goals, it, factor) * chance(it) }
+        // Nenhum dia com peso no mês: divide igual.
+        return if (total > 0) monthly / total else null
     }
 
     /**
-     * Meta do dia: com meta mensal, a parte dela que cabe no dia ([monthShare] — a mesma conta da
-     * semana, pesando as metas de cada dia da semana); sem mensal, a meta do dia ([WeekGoals.goalFor]).
-     * null = sem meta. Com metas por dia, dia sem meta própria nem geral pesa zero: fica sem meta.
+     * Parte da meta mensal que se espera em [date] (null = sem meta mensal): meta do dia rodado × chance de
+     * rodar nele. Somadas pelos dias do mês dão a meta mensal — é o que vai para a meta da semana.
      */
-    fun dayGoal(goals: Goals, date: LocalDate, factor: (LocalDate) -> Double = NO_FACTOR): Double? =
-        if (WeekGoals.valid(goals.monthly) != null) monthShare(goals, date, factor)?.takeIf { it > 0 }
-        else WeekGoals.goalFor(goals, date)
+    fun monthShare(
+        goals: Goals,
+        date: LocalDate,
+        factor: (LocalDate) -> Double = NO_FACTOR,
+        chance: (LocalDate) -> Double = ALWAYS,
+    ): Double? {
+        val monthly = WeekGoals.valid(goals.monthly) ?: return null
+        val month = YearMonth.from(date)
+        val unit = unitGoal(goals, month, factor, chance) ?: return monthly / month.lengthOfMonth()
+        return unit * weight(goals, date, factor) * chance(date)
+    }
+
+    /**
+     * Meta do dia: com meta mensal, quanto o dia precisa dar **se você rodar nele** ([unitGoal] × peso do
+     * dia: folga do outro emprego leva mais); sem mensal, a meta do dia ([WeekGoals.goalFor]). null = sem
+     * meta. Com metas por dia, dia sem meta própria nem geral pesa zero: fica sem meta.
+     */
+    fun dayGoal(
+        goals: Goals,
+        date: LocalDate,
+        factor: (LocalDate) -> Double = NO_FACTOR,
+        chance: (LocalDate) -> Double = ALWAYS,
+    ): Double? {
+        val monthly = WeekGoals.valid(goals.monthly) ?: return WeekGoals.goalFor(goals, date)
+        val month = YearMonth.from(date)
+        val unit = unitGoal(goals, month, factor, chance) ?: return monthly / month.lengthOfMonth()
+        return (unit * weight(goals, date, factor)).takeIf { it > 0 }
+    }
 
     /** De onde veio a meta da semana. */
     enum class WeekSource { MONTHLY, DAILY }
@@ -55,10 +92,15 @@ object GoalPlan {
      * Meta da semana que começa na segunda [monday]: soma das partes da meta mensal dos 7 dias (semana
      * que vira o mês soma a parte de cada mês). Sem meta mensal, soma das metas dos dias. null = nenhuma.
      */
-    fun weekGoal(goals: Goals, monday: LocalDate, factor: (LocalDate) -> Double = NO_FACTOR): WeekGoal? {
+    fun weekGoal(
+        goals: Goals,
+        monday: LocalDate,
+        factor: (LocalDate) -> Double = NO_FACTOR,
+        chance: (LocalDate) -> Double = ALWAYS,
+    ): WeekGoal? {
         val days = weekDays(monday)
         if (WeekGoals.valid(goals.monthly) != null) {
-            return WeekGoal(days.sumOf { monthShare(goals, it, factor) ?: 0.0 }, WeekSource.MONTHLY)
+            return WeekGoal(days.sumOf { monthShare(goals, it, factor, chance) ?: 0.0 }, WeekSource.MONTHLY)
         }
         val sum = days.sumOf { WeekGoals.goalFor(goals, it) ?: 0.0 }
         return if (sum > 0) WeekGoal(sum, WeekSource.DAILY) else null
@@ -70,11 +112,16 @@ object GoalPlan {
     }
 
     /** A meta mensal dividida pelas semanas que tocam o mês (só a parte do mês; somam a meta). */
-    fun monthWeeks(goals: Goals, month: YearMonth, factor: (LocalDate) -> Double = NO_FACTOR): List<WeekSlice> {
+    fun monthWeeks(
+        goals: Goals,
+        month: YearMonth,
+        factor: (LocalDate) -> Double = NO_FACTOR,
+        chance: (LocalDate) -> Double = ALWAYS,
+    ): List<WeekSlice> {
         if (WeekGoals.valid(goals.monthly) == null) return emptyList()
         return daysOf(month)
             .groupBy { mondayOf(it) }
-            .map { (_, days) -> WeekSlice(days.first(), days.last(), days.sumOf { monthShare(goals, it, factor) ?: 0.0 }) }
+            .map { (_, days) -> WeekSlice(days.first(), days.last(), days.sumOf { monthShare(goals, it, factor, chance) ?: 0.0 }) }
     }
 
     fun mondayOf(date: LocalDate): LocalDate = date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
