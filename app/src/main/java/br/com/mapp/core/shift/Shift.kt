@@ -341,8 +341,7 @@ object ShiftMath {
         val trips = shift.trips.filter { it.finished }
         val revenue = trips.sumOf { it.price }
         val withTrip = trips.sumOf { it.realTripKm ?: 0.0 }
-        val offersKm = trips.sumOf { (it.realPickupKm ?: 0.0) + (it.realTripKm ?: 0.0) }
-        val total = if (shift.gpsKm > 0) shift.gpsKm else offersKm
+        val total = kmOf(shift)
         val hours = shift.elapsedMs(now) / 3_600_000.0
         val fixedCost = fixedCostOf(shift, fixedShare)
         val cost = total * costPerKm + fixedCost
@@ -363,6 +362,12 @@ object ShiftMath {
             pendingTrips = shift.trips.size - trips.size,
             fixedCost = fixedCost,
         )
+    }
+
+    /** Km da jornada: os do GPS (sobem a cada trecho rodado); sem GPS, os km das corridas finalizadas. */
+    fun kmOf(shift: Shift): Double {
+        if (shift.gpsKm > 0) return shift.gpsKm
+        return shift.trips.filter { it.finished }.sumOf { (it.realPickupKm ?: 0.0) + (it.realTripKm ?: 0.0) }
     }
 
     /**
@@ -556,7 +561,11 @@ data class PeriodTotals(
     val expenseItems: List<CostAmount> = emptyList(),
     /** Alguma jornada antiga (sem a divisão gravada) foi dividida pelos Custos fixos de hoje. */
     val splitEstimated: Boolean = false,
-    /** Parte do [carCost] que é custo fixo (seguro, financiamento...): % do valor de cada corrida finalizada. */
+    /**
+     * Parte do [carCost] que é custo fixo (seguro, financiamento...): no dia de hoje, o que as corridas
+     * deixaram depois do desgaste até a meta de custo fixo do dia ([FixedFill], pago primeiro); nos dias
+     * anteriores, a fração gravada em cada jornada. Mais o lucro acima das metas que abateu o mês.
+     */
     val fixedCost: Double = 0.0,
     /**
      * % efetiva dos custos fixos no período (0,25 = 25%): [fixedCost] sem o [goalExtra] ÷ bruto das
@@ -605,8 +614,11 @@ object PeriodMath {
      * [current] = jornada aberta (vale até [now]); [history] = encerradas.
      * [parts] = itens do custo de agora ([CostSplit.parts]): dividem o custo do carro item a item
      * ([PeriodTotals.carCostItems]). Jornada encerrada usa a divisão que gravou; sem ela, a de agora.
-     * [fixedShare] = custos fixos do dia de trabalho em fração do valor das corridas finalizadas, para
-     * a jornada aberta (a encerrada usa a sua).
+     * [fixedShare] = custos fixos em fração do valor das corridas finalizadas, para a jornada aberta (a
+     * encerrada usa a sua) quando não há [fill].
+     * [fill] = meta de custo fixo do dia de trabalho ([FixedPlan.fillFor]), **paga primeiro**: as jornadas
+     * desse dia (aberta e encerradas) descontam agora o que o bruto delas deixa depois do desgaste e do
+     * abatido, até a meta ([FixedPlan.dayShare]) — o lucro do dia não fica negativo por causa dos fixos.
      */
     fun totals(
         from: Long,
@@ -619,10 +631,19 @@ object PeriodMath {
         now: Long,
         parts: List<CostPart> = emptyList(),
         fixedShare: Double = 0.0,
+        fill: FixedFill? = null,
+        zone: ZoneId = ZoneId.systemDefault(),
     ): PeriodTotals {
         val spans = shiftSpans(current, history, now)
-        val inPeriod = spans.map { it.first }.filter { it.startedAt in from..to }
-        val pairs = inPeriod.map { it to ShiftMath.summary(it, costPerKm, now, fixedShare) }
+        // Custo fixo do dia pago primeiro: as jornadas do dia usam a fração do bruto de agora.
+        val dayShare = fill?.let { FixedPlan.dayShare(it, spans.map { s -> s.first }, costPerKm, zone) }
+        val onFillDay = { s: Shift -> fill != null && FixedPlan.dateOf(s.startedAt, zone) == fill.day }
+        val inPeriod = spans.map { it.first }.filter { it.startedAt in from..to }.map { s ->
+            if (dayShare != null && s.costPerKm != null && onFillDay(s)) s.copy(fixedShare = dayShare, fixedPerRide = null) else s
+        }
+        val pairs = inPeriod.map {
+            it to ShiftMath.summary(it, costPerKm, now, if (dayShare != null && onFillDay(it)) dayShare else fixedShare)
+        }
         val summaries = pairs.map { it.second }
 
         val loose = looseOffers(from, to, spans, offers)

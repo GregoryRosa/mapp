@@ -241,8 +241,8 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
     val weight = { d: LocalDate -> GoalPlan.weight(goals, d, factor) }
     val worked = { d: LocalDate -> d in workedDays }
     val outlook = if (routine.otherJob) RoutineOutlook(routine::isOff, profile.off, profile.offWorkRate) else null
-    // Custos fixos: cada corrida paga a sua parte; com a meta da SEMANA batida, o lucro acima dela adianta o
-    // fixo do mês (GoalAdvance). O ritmo é medido antes dos fixos e o fixo do mês entra uma vez só.
+    // Custos fixos: cada dia paga primeiro a sua parte; com as metas do DIA e da SEMANA batidas, o lucro acima
+    // da do dia adianta o fixo do mês (GoalAdvance). O ritmo é medido antes dos fixos e o fixo do mês entra uma vez só.
     val fixedLeft = if (costCfg.hasFixed && YearMonth.from(todayDate) == yearMonth) {
         val since = costCfg.ledger.since ?: FixedPlan.startDate(shiftHistory, openShift, now, zone)
         val target = FixedPlan.monthTarget(costCfg.fixedMonthTotal, yearMonth, since)
@@ -258,6 +258,7 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
             PaceFixed(
                 paid, todayTotals.fixedCost, left, target, next,
                 weekGoal = { m -> GoalPlan.weekGoal(goals, m, factor, chance)?.amount }, weekNet = weekTotals.net,
+                dayGoal = { d -> GoalPlan.dayGoal(goals, d, factor, chance) }, todayNet = todayTotals.net,
             )
         }
     }
@@ -531,7 +532,8 @@ private fun weekForecastText(
     return when (f) {
         GoalForecast.Reached ->
             if (fixedLeft >= 0.005) {
-                "✅ Meta da semana batida! O que passar dela vai para as contas do mês (faltam ${Format.brlWhole(fixedLeft)})."
+                "✅ Meta da semana batida! Cada dia enche a meta dele e o que passar vai para as contas do mês " +
+                    "(faltam ${Format.brlWhole(fixedLeft)})."
             } else {
                 "✅ Meta da semana batida! O que passar dela é lucro do mês."
             }
@@ -757,8 +759,8 @@ private fun PeriodCard(
             }
             if (goalExtraLine && t.goalExtra >= 0.005) {
                 Text(
-                    "🛡️ Meta da semana batida: ${Format.brl(t.goalExtra)} do lucro acima dela adiantados para o custo fixo do mês " +
-                        "(a % dos fixos cai a partir de amanhã)",
+                    "🛡️ Metas do dia e da semana batidas: ${Format.brl(t.goalExtra)} do lucro acima delas adiantados para o " +
+                        "custo fixo do mês (o custo fixo dos próximos dias cai)",
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
@@ -1431,7 +1433,7 @@ private fun GoalsDialog(
             ) {
                 Text(
                     "A meta é do lucro líquido: o que sobra depois de descontar o custo do carro " +
-                        "(desgaste por km e custos fixos em % do valor das corridas, de Custos fixos) e os gastos lançados.",
+                        "(desgaste por km e custo fixo do dia, pagos primeiro — de Custos fixos) e os gastos lançados.",
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -1492,11 +1494,12 @@ private fun GoalsDialog(
 }
 
 /**
- * " + fixos R$ 45,00 (25,0% do valor das corridas) + R$ 30,00 do lucro acima da meta" — vazio sem custos
- * fixos no período. O lucro acima da meta que abateu o custo fixo do mês vem à parte (`GoalAdvance`).
+ * " + custo fixo R$ 45,00 + R$ 30,00 do lucro acima das metas" — vazio sem custos fixos no período. O
+ * custo fixo do dia é pago primeiro (`FixedPlan.fill`); o lucro acima das metas do dia e da semana que
+ * abateu o custo fixo do mês vem à parte (`GoalAdvance`).
  */
 internal fun fixedCostText(t: PeriodTotals): String {
-    val byShare = t.fixedShare?.let { " + fixos ${Format.brl(t.fixedCost - t.goalExtra)} (${Format.share(it)} do valor das corridas)" } ?: ""
-    val extra = if (t.goalExtra >= 0.005) " + ${Format.brl(t.goalExtra)} do lucro acima da meta da semana (adiantados para os fixos do mês)" else ""
+    val byShare = t.fixedShare?.let { " + custo fixo ${Format.brl(t.fixedCost - t.goalExtra)}" } ?: ""
+    val extra = if (t.goalExtra >= 0.005) " + ${Format.brl(t.goalExtra)} do lucro acima das metas (adiantados para os fixos do mês)" else ""
     return byShare + extra
 }

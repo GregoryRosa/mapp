@@ -243,6 +243,26 @@ class GoalPaceTest {
         assertTrue(far.outOfReach)
     }
 
+    @Test fun so_o_lucro_acima_da_meta_do_dia_adianta_as_contas() {
+        // Com a semana batida, o dia primeiro enche a meta dele; só o que passar dela adianta o fixo do mês.
+        val worked = { day: LocalDate -> day in setOf(dec(1), dec(2), dec(4)) }
+        fun paidOn(f: GoalForecast) = when (f) {
+            is GoalForecast.ReachOn -> f.fixedPaidOn
+            is GoalForecast.Short -> f.fixedPaidOn
+            else -> null
+        }
+        val noDayGoal = GoalPace.forecast(
+            3000.0, 140.0, 35.0, december, dec(5), equal, worked,
+            fixed = decFixed, gross = 1600.0, todayGross = 400.0,
+        )
+        val withDayGoal = GoalPace.forecast(
+            3000.0, 140.0, 35.0, december, dec(5), equal, worked,
+            fixed = decFixed.copy(dayGoal = { 300.0 }, todayNet = 35.0), gross = 1600.0, todayGross = 400.0,
+        )
+        assertEquals(dec(10), paidOn(noDayGoal))
+        assertTrue(paidOn(withDayGoal)!! > dec(10))
+    }
+
     @Test fun dia_normal_e_o_ritmo_dos_dias_que_faltam() {
         val worked = { day: LocalDate -> day in setOf(dec(1), dec(2), dec(4)) }
         val normal = TypicalDay(gross = 400.0, margin = 360.0, days = 10, outliers = 2)

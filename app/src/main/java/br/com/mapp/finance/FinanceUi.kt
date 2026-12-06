@@ -70,11 +70,13 @@ import br.com.mapp.core.repo.OfferRecord
 import br.com.mapp.core.shift.CostBreakdown
 import br.com.mapp.core.shift.CostShare
 import br.com.mapp.core.shift.CostSplit
+import br.com.mapp.core.shift.FixedPlan
 import br.com.mapp.core.shift.PeriodMath
 import br.com.mapp.core.shift.PeriodTotals
 import br.com.mapp.overlay.ShiftTracker
 import br.com.mapp.ui.MappColors
 import kotlinx.coroutines.delay
+import java.time.ZoneId
 
 /* Componentes compartilhados pelas telas de finance/. */
 
@@ -285,8 +287,8 @@ fun rememberNow(): Long {
 
 /**
  * Totais do período com a mesma conta em todas as telas ([PeriodMath.totals]): jornadas (km do GPS,
- * tempo, custo: desgaste por km + fixos em % do valor de cada corrida finalizada), corridas aceitas
- * fora de jornada e lançamentos manuais.
+ * tempo, custo: desgaste por km + custo fixo do dia pago primeiro — [FixedPlan.fillFor]), corridas
+ * aceitas fora de jornada e lançamentos manuais.
  */
 @Composable
 fun rememberPeriodTotals(period: Period, now: Long = rememberNow()): PeriodTotals {
@@ -300,9 +302,10 @@ fun rememberPeriodTotals(period: Period, now: Long = rememberNow()): PeriodTotal
     val entries by remember(period) { repos.finance.entries(period.from, period.to) }
         .collectAsStateWithLifecycle(initialValue = emptyList<FinanceEntry>())
     return remember(period, current, history, cost, offers, entries, now) {
+        val fill = FixedPlan.fillFor(cost, history, current, now, ZoneId.systemDefault())
         PeriodMath.totals(
             period.from, period.to, current, history, offers, entries, cost.costPerKm, now, CostSplit.parts(cost),
-            cost.fixedShare,
+            cost.fixedShare, fill,
         )
     }
 }
@@ -328,8 +331,9 @@ fun rememberPeriodsTotals(periods: List<Period>, now: Long = rememberNow()): Lis
     val clock = if (current?.let { it.startedAt <= to } == true) now else 0L
     return remember(periods, current, history, cost, offers, entries, clock) {
         val parts = CostSplit.parts(cost)
+        val fill = FixedPlan.fillFor(cost, history, current, now, ZoneId.systemDefault())
         periods.map { p ->
-            PeriodMath.totals(p.from, p.to, current, history, offers, entries, cost.costPerKm, now, parts, cost.fixedShare)
+            PeriodMath.totals(p.from, p.to, current, history, offers, entries, cost.costPerKm, now, parts, cost.fixedShare, fill)
         }
     }
 }

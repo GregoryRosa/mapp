@@ -97,10 +97,14 @@ class GoalAdvanceTest {
         assertEquals(GoalDayState(day + 1), book.stateOf(day + 1))
     }
 
-    @Test fun o_que_a_corrida_deixa_tira_os_fixos() {
-        assertEquals(40.0, GoalAdvance.share(50.0, 0.2), 1e-9)
-        assertEquals(50.0, GoalAdvance.share(50.0, 0.0), 1e-9)
-        assertEquals(0.0, GoalAdvance.share(50.0, 1.5), 1e-9)
+    @Test fun so_abate_o_mes_com_a_semana_tambem_batida() {
+        assertTrue(GoalAdvance.weekReached(1_500.0, 1_500.0))
+        assertTrue(GoalAdvance.weekReached(1_600.0, 1_500.0))
+        // Semana abaixo da meta: o lucro acima da meta do dia fica no dia (conta para a semana).
+        assertFalse(GoalAdvance.weekReached(1_400.0, 1_500.0))
+        // Sem meta da semana ou sem lucro lido: não abate.
+        assertFalse(GoalAdvance.weekReached(1_600.0, null))
+        assertFalse(GoalAdvance.weekReached(null, 1_500.0))
     }
 
     @Test fun abate_ate_o_que_falta_pagar_no_mes() {
@@ -145,7 +149,8 @@ class GoalAdvanceTest {
         val hoje = FixedPlan.today(1_800.0, base, listOf(com), null, ms(d1, 21), zone)
         assertEquals(80.0, hoje.extraToday, 1e-9)
         assertEquals(0.0, hoje.paid, 1e-9)
-        assertEquals(1_800.0 - 0.2 * 400.0 - 80.0, hoje.leftNow(0.2), 1e-9)
+        // Falta agora: o total − o fixo do dia já pago (primeiro, até a meta do dia) − o abatido.
+        assertEquals(1_800.0 - hoje.dayGoal!! - 80.0, hoje.leftNow(), 1e-9)
         // Dia seguinte: entra em "já pago" e a % cai.
         val semAbater = FixedPlan.today(1_800.0, base, listOf(sem.copy(trips = sem.trips + ride(ms(d1, 12), 100.0))), null, ms(d2), zone)
         val abatendo = FixedPlan.today(1_800.0, base, listOf(com), null, ms(d2), zone)

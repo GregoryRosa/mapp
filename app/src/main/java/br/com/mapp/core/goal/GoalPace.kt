@@ -206,9 +206,9 @@ sealed interface GoalForecast {
 }
 
 /**
- * Custos fixos do mês na previsão. Cada corrida paga a sua parte do fixo (% do valor) e, com a **meta da
- * semana** batida, o lucro acima dela adianta o fixo que falta no mês ([GoalAdvance], pedido do dono em
- * 06/12/2026: dia → semana → mês, contas pagas primeiro). O lucro líquido esconde quanto de fixo já foi
+ * Custos fixos do mês na previsão. Cada dia paga primeiro a sua parte do fixo (`FixedPlan.fill`) e, com as
+ * **metas do dia e da semana** batidas, o lucro acima da meta do dia adianta o fixo que falta no mês
+ * ([GoalAdvance], pedido do dono em 06/12/2026: custos do dia → dia → semana → mês, contas pagas primeiro). O lucro líquido esconde quanto de fixo já foi
  * pago, então o ritmo é medido **antes dos fixos** (lucro + fixo pago) e o fixo entra uma vez só: o que
  * já foi pago mais o que ainda falta pagar no mês.
  */
@@ -227,6 +227,10 @@ data class PaceFixed(
     val weekGoal: (LocalDate) -> Double? = { null },
     /** Lucro líquido da semana de hoje até agora. */
     val weekNet: Double = 0.0,
+    /** Meta de cada dia: com a semana batida, só o lucro acima dela adianta o fixo. null = sem meta do dia. */
+    val dayGoal: (LocalDate) -> Double? = { null },
+    /** Lucro líquido de hoje até agora. */
+    val todayNet: Double = 0.0,
 )
 
 /**
@@ -241,9 +245,9 @@ data class PaceFixed(
  * histórico, todos os dias).
  *
  * **Com custos fixos** ([PaceFixed]), o ritmo é o lucro antes dos fixos e a previsão simula o mês como o
- * app faz: cada dia paga a sua parte do que falta (o que falta ÷ dias que ainda deve rodar no mês), o
- * lucro acima da meta do dia abate o fixo até ele acabar, e o que sobrar no fim do mês entra no último
- * dia (`FixedPlan.settle`).
+ * app faz: cada dia paga primeiro a sua parte do que falta (o que falta ÷ dias que ainda deve rodar no
+ * mês), com as metas do dia e da semana batidas o lucro acima da meta do dia abate o fixo até ele acabar,
+ * e o que sobrar no fim do mês entra no último dia (`FixedPlan.settle`).
  *
  * Hoje ainda está em andamento: rodando ([workingToday]), fecha como um dia rodado normal (ou o que já
  * foi ganho, se passou disso); sem rodar ainda, entra pela chance de rodar hoje. No 1º dia rodado do
@@ -445,9 +449,9 @@ object GoalPace {
 
     /**
      * Simula o resto do período com um ritmo (lucro antes dos fixos por peso de dia rodado), dia a dia,
-     * pela chance de rodar, como o app faz: cada dia paga a sua parte do fixo que falta no mês; com a
-     * **meta da semana** batida, o lucro acima dela adianta o fixo até acabar; o que sobrar no fim do mês
-     * entra no último dia (`FixedPlan.settle`).
+     * pela chance de rodar, como o app faz: cada dia paga primeiro a sua parte do fixo que falta no mês;
+     * com as **metas do dia e da semana** batidas, o lucro acima da do dia adianta o fixo até acabar; o que
+     * sobrar no fim do mês entra no último dia (`FixedPlan.settle`).
      */
     private class Simulation(
         val achieved: Double,
@@ -467,12 +471,16 @@ object GoalPace {
             return sum
         }
 
-        /** Lucro acima da meta da semana de [day] que vai para o fixo: até o que falta ([left]). */
-        private fun diverted(day: LocalDate, weekBefore: Double, gain: Double, left: Double): Double {
+        /**
+         * Lucro de [day] que vai para o fixo: o que passa da meta da semana **e** da meta do dia (com
+         * [dayBefore] já feito no dia), até o que falta ([left]).
+         */
+        private fun diverted(day: LocalDate, weekBefore: Double, dayBefore: Double, gain: Double, left: Double): Double {
             val g = fixed?.weekGoal?.invoke(GoalPlan.mondayOf(day))?.takeIf { it > 0 } ?: return 0.0
             if (left <= EPS || gain <= 0) return 0.0
-            val over = weekBefore + gain - maxOf(g, weekBefore)
-            return min(left, max(0.0, over))
+            val overWeek = weekBefore + gain - maxOf(g, weekBefore)
+            val overDay = fixed?.dayGoal?.invoke(day)?.takeIf { it > 0 }?.let { dayBefore + gain - maxOf(it, dayBefore) } ?: gain
+            return min(left, max(0.0, min(overWeek, overDay)))
         }
 
         /**
@@ -500,7 +508,7 @@ object GoalPace {
                 left -= fs
                 var gain = ratio * w(today) * todayUnits - fs
                 val monday = GoalPlan.mondayOf(today)
-                val dv = diverted(today, weekNet.getValue(monday), gain, left)
+                val dv = diverted(today, weekNet.getValue(monday), fixed?.todayNet ?: 0.0, gain, left)
                 gain -= dv
                 left -= dv
                 net += gain
@@ -521,7 +529,7 @@ object GoalPace {
                     val rest = chanceToMonthEnd(d)
                     val fs = if (rest > 0) left / rest else 0.0
                     var gain = ratio * w(d) - fs
-                    val dv = diverted(d, before, gain, left - fs)
+                    val dv = diverted(d, before, 0.0, gain, left - fs)
                     gain -= dv
                     net += c * gain
                     weekNet[monday] = before + c * gain
