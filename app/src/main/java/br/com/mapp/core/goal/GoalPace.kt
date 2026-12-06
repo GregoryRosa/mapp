@@ -102,6 +102,12 @@ sealed interface GoalForecast {
         /** O mesmo em bruto. */
         val neededGrossPerDay: Double? = null,
         val daysLeft: Int = 0,
+        /** Lucro do período no fim, no ritmo. */
+        val projected: Double = 0.0,
+        /** Dia em que as contas (custo fixo) do mês de hoje ficam pagas no ritmo; null = já pagas ou sem fixo. */
+        val fixedPaidOn: LocalDate? = null,
+        /** O único dia de trabalho que falta é hoje. */
+        val onlyToday: Boolean = false,
     ) : GoalForecast
 
     /**
@@ -123,9 +129,13 @@ sealed interface GoalForecast {
         val neededGrossPerDay: Double? = null,
         /**
          * Fora de alcance: o que precisa por dia passa de [OUT_OF_REACH] vezes o ritmo (ou nem assim
-         * fecha) — com custo fixo a pagar, o lucro acima da meta do dia vai para ele.
+         * fecha).
          */
         val outOfReach: Boolean = false,
+        /** Dia em que as contas (custo fixo) do mês de hoje ficam pagas no ritmo; null = já pagas ou sem fixo. */
+        val fixedPaidOn: LocalDate? = null,
+        /** O único dia de trabalho que falta é hoje. */
+        val onlyToday: Boolean = false,
     ) : GoalForecast
 
     companion object {
@@ -135,14 +145,14 @@ sealed interface GoalForecast {
 }
 
 /**
- * Custos fixos do mês na previsão (correção de 06/12/2026). O lucro líquido de cada dia esconde quanto
- * de fixo já foi pago: com a meta do dia batida, o lucro acima dela vai abater o fixo do mês
- * ([GoalAdvance]) e o dia fica com pouco lucro — mas os dias seguintes, com o fixo pago, ficam com quase
- * todo o lucro. Por isso o ritmo é medido **antes dos fixos** (lucro + fixo pago) e o fixo entra uma vez
- * só: o que já foi pago mais o que ainda falta pagar no mês.
+ * Custos fixos do mês na previsão. Cada corrida paga a sua parte do fixo (% do valor) e, com a **meta da
+ * semana** batida, o lucro acima dela adianta o fixo que falta no mês ([GoalAdvance], pedido do dono em
+ * 06/12/2026: dia → semana → mês, contas pagas primeiro). O lucro líquido esconde quanto de fixo já foi
+ * pago, então o ritmo é medido **antes dos fixos** (lucro + fixo pago) e o fixo entra uma vez só: o que
+ * já foi pago mais o que ainda falta pagar no mês.
  */
 data class PaceFixed(
-    /** Fixos já descontados no período (`PeriodTotals.fixedCost`, com o lucro acima da meta abatido). */
+    /** Fixos já descontados no período (`PeriodTotals.fixedCost`, com o lucro adiantado). */
     val paid: Double,
     /** Parte de [paid] descontada hoje. */
     val paidToday: Double,
@@ -152,8 +162,10 @@ data class PaceFixed(
     val monthTarget: Double,
     /** Total de fixos do mês seguinte (semana que vira o mês). */
     val nextMonthTarget: Double = monthTarget,
-    /** Meta do dia: com fixo a pagar, o lucro acima dela abate o fixo do mês ([GoalAdvance]). null = sem meta. */
-    val dayGoal: (LocalDate) -> Double? = { null },
+    /** Meta de cada semana (pela segunda): batida, o lucro acima dela adianta o fixo. null = sem meta. */
+    val weekGoal: (LocalDate) -> Double? = { null },
+    /** Lucro líquido da semana de hoje até agora. */
+    val weekNet: Double = 0.0,
 )
 
 /**
@@ -199,6 +211,7 @@ object GoalPace {
         fixed: PaceFixed? = null,
         gross: Double? = null,
         todayGross: Double = 0.0,
+        typical: TypicalDay? = null,
     ): GoalForecast {
         if (achieved >= goal) return GoalForecast.Reached
         val inPeriod = today in days
@@ -217,13 +230,14 @@ object GoalPace {
             workingToday -> 1.0
             else -> habit.chance(today)
         }
+        val normal = typical?.takeIf { it.margin > 0 }
 
         val prevMargin = (margin - todayMargin).coerceAtLeast(0.0)
         val prevWeight = prev.sumOf(w)
-        val ratio: Double
-        val perDayMargin: Double
-        val workedDays: Int
-        val countsToday: Boolean
+        var ratio = 0.0
+        var perDayMargin = 0.0
+        var workedDays = prev.size
+        var countsToday = false
         // Quanto de hoje ainda vem, em "dias" do ritmo (1 = um dia rodado normal inteiro).
         var todayUnits = 0.0
         if (prevMargin > 0 && prevWeight > 0) {
@@ -240,8 +254,6 @@ object GoalPace {
                 // Hoje ainda em andamento (ou sem rodar): fecha como um dia rodado normal, pela chance.
                 ratio = usual
                 perDayMargin = prevMargin / prev.size
-                workedDays = prev.size
-                countsToday = false
                 val expectedToday = todayUsual * todayChance
                 if (expectedToday > todayMargin && todayUsual > 0) todayUnits = (expectedToday - todayMargin) / todayUsual
             }
@@ -249,38 +261,59 @@ object GoalPace {
             // 1º dia rodado com ganho: o ritmo é o dos dias rodados até agora (hoje incluído).
             val counted = prev + listOfNotNull(today.takeIf { inPeriod && (workingToday || todayMargin > 0) })
             val countedWeight = counted.sumOf(w)
-            if (counted.isEmpty() || countedWeight <= 0) return GoalForecast.NoPace
-            ratio = margin / countedWeight
-            perDayMargin = margin / counted.size
-            workedDays = counted.size
-            countsToday = today in counted
-        } else {
+            if ((counted.isEmpty() || countedWeight <= 0) && normal == null) return GoalForecast.NoPace
+            if (counted.isNotEmpty() && countedWeight > 0) {
+                ratio = margin / countedWeight
+                perDayMargin = margin / counted.size
+                workedDays = counted.size
+                countsToday = today in counted
+            }
+        } else if (normal == null) {
             return GoalForecast.NoPace
         }
+        // Dia normal (média sem os dias fora da curva, `TypicalDays`): é ele o ritmo dos dias que faltam.
+        if (normal != null) {
+            val meanW = days.map(w).average().takeIf { it > 0 } ?: 1.0
+            ratio = normal.margin / meanW
+            perDayMargin = normal.margin
+            todayUnits = 0.0
+            if (inPeriod) {
+                val todayNormal = ratio * w(today)
+                val expectedToday = todayNormal * todayChance
+                if (todayNormal > 0 && expectedToday > todayMargin) todayUnits = (expectedToday - todayMargin) / todayNormal
+            }
+        }
 
-        val sim = Simulation(achieved, todayAchieved, today, inPeriod, future, w, habit, fixed)
+        val sim = Simulation(achieved, today, inPeriod, future, w, habit, fixed)
         val projection = sim.run(ratio, todayUnits, todayChance, goal)
         // Parte justa dos fixos por dia rodado no mês (para o lucro médio): total ÷ dias rodados do mês.
         val fixedPerDay = fixed?.let { fairFixedPerDay(it, today, todayChance, worked, habit) } ?: 0.0
         val perDay = perDayMargin - fixedPerDay
-        val grossPerDay = gross?.let { (if (countsToday) it else it - todayGross) / workedDays }
+        val grossPerDay = normal?.gross
+            ?: gross?.takeIf { workedDays > 0 }?.let { (if (countsToday) it else it - todayGross) / workedDays }
         // Dias que ainda deve rodar, contando hoje inteiro (ainda dá para rodar mais): pelo costume.
-        val expected = todayChance + future.sumOf { habit.chance(it) }
+        val futureChance = future.sumOf { habit.chance(it) }
+        val expected = todayChance + futureChance
         val left = if (expected <= 0.0) 0 else Math.round(expected).toInt().coerceAtLeast(1)
+        val onlyToday = left == 1 && todayChance > 0 && futureChance < 0.5
         // Quanto precisa a mais por dia rodado (hoje conta como dia inteiro): a mesma simulação.
         val needRatio = if (left > 0) sim.needed(goal, todayChance, ratio) else null
         val avgWeight = (todayChance * (if (inPeriod) w(today) else 0.0) + future.sumOf { w(it) * habit.chance(it) }) /
             expected.coerceAtLeast(1e-9)
         val neededMargin = needRatio?.let { it * avgWeight }
-        // Bruto que dá esse lucro antes dos fixos, pela proporção do período.
-        val marginRate = gross?.takeIf { it > 0 && margin > 0 }?.let { margin / it }
-        val neededGross = if (neededMargin != null && marginRate != null) neededMargin / marginRate else null
+        // Bruto que dá esse lucro antes dos fixos: na proporção do dia normal (ou do período).
+        val marginRate = normal?.let { it.margin / it.gross }
+            ?: gross?.takeIf { it > 0 && margin > 0 }?.let { margin / it }
+        val neededGross = if (neededMargin != null && marginRate != null && marginRate > 0) neededMargin / marginRate else null
         projection.reachedOn?.let {
             return GoalForecast.ReachOn(
                 it, perDay, workedDays, grossPerDay, fixedPerDay,
                 neededPerDay = neededMargin?.let { m -> m - fixedPerDay },
                 neededGrossPerDay = neededGross,
                 daysLeft = left,
+                projected = projection.net,
+                fixedPaidOn = projection.fixedPaidOn,
+                onlyToday = onlyToday,
             )
         }
         return GoalForecast.Short(
@@ -296,6 +329,8 @@ object GoalPace {
             neededGrossPerDay = neededGross,
             outOfReach = left > 0 &&
                 (neededMargin == null || (perDayMargin > 0 && neededMargin > GoalForecast.OUT_OF_REACH * perDayMargin)),
+            fixedPaidOn = projection.fixedPaidOn,
+            onlyToday = onlyToday,
         )
     }
 
@@ -314,16 +349,16 @@ object GoalPace {
         return if (days > 0) f.monthTarget / days else 0.0
     }
 
-    private class Result(val net: Double, val reachedOn: LocalDate?)
+    private class Result(val net: Double, val reachedOn: LocalDate?, val fixedPaidOn: LocalDate?)
 
     /**
      * Simula o resto do período com um ritmo (lucro antes dos fixos por peso de dia rodado), dia a dia,
-     * pela chance de rodar: cada dia paga a sua parte do fixo que falta no mês, o lucro acima da meta do
-     * dia abate o fixo até acabar e o que sobrar no fim do mês entra no último dia.
+     * pela chance de rodar, como o app faz: cada dia paga a sua parte do fixo que falta no mês; com a
+     * **meta da semana** batida, o lucro acima dela adianta o fixo até acabar; o que sobrar no fim do mês
+     * entra no último dia (`FixedPlan.settle`).
      */
     private class Simulation(
         val achieved: Double,
-        val todayAchieved: Double,
         val today: LocalDate,
         val inPeriod: Boolean,
         val future: List<LocalDate>,
@@ -340,11 +375,11 @@ object GoalPace {
             return sum
         }
 
-        /** Lucro acima da meta do dia que vai para o fixo: até o que falta ([left]). */
-        private fun diverted(day: LocalDate, before: Double, gain: Double, left: Double): Double {
-            val g = fixed?.dayGoal?.invoke(day) ?: return 0.0
+        /** Lucro acima da meta da semana de [day] que vai para o fixo: até o que falta ([left]). */
+        private fun diverted(day: LocalDate, weekBefore: Double, gain: Double, left: Double): Double {
+            val g = fixed?.weekGoal?.invoke(GoalPlan.mondayOf(day))?.takeIf { it > 0 } ?: return 0.0
             if (left <= EPS || gain <= 0) return 0.0
-            val over = before + gain - maxOf(g, before)
+            val over = weekBefore + gain - maxOf(g, weekBefore)
             return min(left, max(0.0, over))
         }
 
@@ -355,8 +390,16 @@ object GoalPace {
         fun run(ratio: Double, todayUnits: Double, todayFixed: Double, goal: Double): Result {
             var net = achieved
             var reached: LocalDate? = null
-            var month = YearMonth.from(today)
+            val todayMonth = YearMonth.from(today)
+            var month = todayMonth
             var left = fixed?.leftInMonth ?: 0.0
+            val owed = left > PAID
+            var paidOn: LocalDate? = null
+            val weekNet = HashMap<LocalDate, Double>()
+            weekNet[GoalPlan.mondayOf(today)] = fixed?.weekNet ?: 0.0
+            fun notePaid(d: LocalDate) {
+                if (owed && paidOn == null && month == todayMonth && left <= PAID) paidOn = d
+            }
             if (inPeriod) {
                 val share = min(todayUnits, todayFixed).coerceAtLeast(0.0)
                 val after = if (today < month.atEndOfMonth()) chanceToMonthEnd(today.plusDays(1)) else 0.0
@@ -364,33 +407,44 @@ object GoalPace {
                 val fs = if (rest > 0) left * share / rest else 0.0
                 left -= fs
                 var gain = ratio * w(today) * todayUnits - fs
-                val dv = diverted(today, todayAchieved, gain, left)
+                val monday = GoalPlan.mondayOf(today)
+                val dv = diverted(today, weekNet.getValue(monday), gain, left)
                 gain -= dv
                 left -= dv
                 net += gain
-                if (today == month.atEndOfMonth() && fixed != null) { net -= left; left = 0.0 }
+                weekNet[monday] = weekNet.getValue(monday) + gain
+                notePaid(today)
+                if (today == month.atEndOfMonth() && fixed != null) { net -= left; left = 0.0; notePaid(today) }
                 if (net >= goal - EPS) reached = today
             }
             for (d in future) {
                 if (YearMonth.from(d) != month) {
                     month = YearMonth.from(d)
-                    left = if (fixed != null && month == YearMonth.from(today).plusMonths(1)) fixed.nextMonthTarget else 0.0
+                    left = if (fixed != null && month == todayMonth.plusMonths(1)) fixed.nextMonthTarget else 0.0
                 }
                 val c = habit.chance(d)
+                val monday = GoalPlan.mondayOf(d)
+                val before = weekNet[monday] ?: 0.0
                 if (c > 0) {
                     val rest = chanceToMonthEnd(d)
                     val fs = if (rest > 0) left / rest else 0.0
                     var gain = ratio * w(d) - fs
-                    val dv = diverted(d, 0.0, gain, left - fs)
+                    val dv = diverted(d, before, gain, left - fs)
                     gain -= dv
                     net += c * gain
+                    weekNet[monday] = before + c * gain
                     left -= c * (fs + dv)
+                    notePaid(d)
                 }
                 // Mês acabou com fixo por pagar: o fechamento põe no último dia rodado.
-                if (d == month.atEndOfMonth() && fixed != null) { net -= left; left = 0.0 }
+                if (d == month.atEndOfMonth() && fixed != null) {
+                    net -= left
+                    left = 0.0
+                    notePaid(d)
+                }
                 if (reached == null && net >= goal - EPS) reached = d
             }
-            return Result(net, reached)
+            return Result(net, reached, paidOn)
         }
 
         /**
@@ -414,4 +468,7 @@ object GoalPace {
             return hi
         }
     }
+
+    /** Fixo que falta abaixo disso = contas pagas. */
+    private const val PAID = 0.5
 }
