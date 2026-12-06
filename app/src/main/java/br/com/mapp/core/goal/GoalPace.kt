@@ -295,7 +295,7 @@ object GoalPace {
             fixedPerDay = fixedPerDay,
             neededGrossPerDay = neededGross,
             outOfReach = left > 0 &&
-                (neededMargin == null || (perDayMargin > 0 && neededMargin > GoalForecast.Short.OUT_OF_REACH * perDayMargin)),
+                (neededMargin == null || (perDayMargin > 0 && neededMargin > GoalForecast.OUT_OF_REACH * perDayMargin)),
         )
     }
 
