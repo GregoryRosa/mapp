@@ -80,6 +80,18 @@
             </intent-filter>
         </activity>
 
+        <!-- Foto da nota fiscal (Financeiro → Lançar → Gasto): o app da câmera grava a foto na pasta
+             receipt/ do cache do MApp; ela é lida no aparelho (ML Kit) e apagada em seguida. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.receipts"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/receipt_paths" />
+        </provider>
+
         <!-- Leitor de ofertas (subagente leitor-ofertas) -->
         <service
             android:name=".reader.OfferAccessibilityService"

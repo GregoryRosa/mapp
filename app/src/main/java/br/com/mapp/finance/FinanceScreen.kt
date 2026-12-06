@@ -2,6 +2,11 @@
 
 package br.com.mapp.finance
 
+import android.content.ActivityNotFoundException
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,9 +40,12 @@ import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.RequestQuote
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -50,6 +58,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Surface
@@ -99,6 +108,9 @@ import br.com.mapp.core.goal.TypicalDays
 import br.com.mapp.core.goal.WorkDays
 import br.com.mapp.core.model.Platform
 import br.com.mapp.core.model.VehicleCostConfig
+import br.com.mapp.core.receipt.Receipt
+import br.com.mapp.core.receipt.ReceiptReader
+import br.com.mapp.core.receipt.TotalSource
 import br.com.mapp.core.repo.EntryKind
 import br.com.mapp.core.repo.FinanceEntry
 import br.com.mapp.core.repo.Goals
@@ -277,8 +289,10 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
     val closed = closedPeriods.zip(closedTotals).filter { !it.second.isEmpty }
 
     var showPicker by remember { mutableStateOf(false) }
-    var showEntryDialog by remember { mutableStateOf(false) }
-    var editing by remember { mutableStateOf<FinanceEntry?>(null) }
+    // Saveable: a foto da nota abre o app da câmera, e a tela pode ser recriada antes de o diálogo voltar.
+    var showEntryDialog by rememberSaveable { mutableStateOf(false) }
+    var editingId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val editing = editingId?.let { id -> entries.firstOrNull { it.id == id } }
     var toDelete by remember { mutableStateOf<FinanceEntry?>(null) }
 
     Box(Modifier.fillMaxSize()) {
@@ -358,7 +372,7 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
             items(entries, key = { it.id }) { e ->
                 EntryRow(
                     entry = e,
-                    onClick = { editing = e; showEntryDialog = true },
+                    onClick = { editingId = e.id; showEntryDialog = true },
                     onDelete = { toDelete = e },
                 )
             }
@@ -366,7 +380,7 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
         ExtendedFloatingActionButton(
             text = { Text("Lançar") },
             icon = { Icon(Icons.Filled.Add, contentDescription = null) },
-            onClick = { editing = null; showEntryDialog = true },
+            onClick = { editingId = null; showEntryDialog = true },
             modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
         )
     }
@@ -379,7 +393,8 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
             onDismiss = { showPicker = false },
         )
     }
-    if (showEntryDialog) {
+    // Editando: espera a lista do mês carregar (tela recriada) para não abrir como lançamento novo.
+    if (showEntryDialog && (editingId == null || editing != null)) {
         EntryDialog(
             initial = editing,
             onDismiss = { showEntryDialog = false },
@@ -841,23 +856,70 @@ private fun EntryRow(entry: FinanceEntry, onClick: () -> Unit, onDelete: () -> U
 
 @Composable
 private fun EntryDialog(initial: FinanceEntry?, onDismiss: () -> Unit, onSave: (FinanceEntry) -> Unit) {
-    var kind by remember { mutableStateOf(initial?.kind ?: EntryKind.INCOME) }
-    var platform by remember { mutableStateOf(if (initial == null) Platform.UBER else initial.platform) }
-    var incomeCategory by remember {
+    // Saveable: o app da câmera pode fazer o Android recriar a tela (girar o celular) com o diálogo aberto.
+    var kind by rememberSaveable { mutableStateOf(initial?.kind ?: EntryKind.INCOME) }
+    var platform by rememberSaveable { mutableStateOf(if (initial == null) Platform.UBER else initial.platform) }
+    var incomeCategory by rememberSaveable {
         mutableStateOf(initial?.takeIf { it.kind == EntryKind.INCOME }?.category ?: Platform.UBER.label)
     }
-    var expenseCategory by remember {
+    var expenseCategory by rememberSaveable {
         mutableStateOf(initial?.takeIf { it.kind == EntryKind.EXPENSE }?.category ?: EXPENSE_CATEGORIES.first())
     }
-    var amount by remember { mutableStateOf(Format.input(initial?.amount)) }
-    var km by remember { mutableStateOf(Format.input(initial?.km)) }
-    var note by remember { mutableStateOf(initial?.note.orEmpty()) }
+    var amount by rememberSaveable { mutableStateOf(Format.input(initial?.amount)) }
+    var km by rememberSaveable { mutableStateOf(Format.input(initial?.km)) }
+    var note by rememberSaveable { mutableStateOf(initial?.note.orEmpty()) }
+
+    // Foto da nota (só gasto): lida no aparelho, preenche valor, observação, categoria e a data da nota.
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var reading by remember { mutableStateOf(false) }
+    var scanMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var scanOk by rememberSaveable { mutableStateOf(true) }
+    var receiptAt by rememberSaveable { mutableStateOf<Long?>(null) }
+    var useReceiptDate by rememberSaveable { mutableStateOf(true) }
+    var photoUri by rememberSaveable { mutableStateOf<String?>(null) }
+
+    fun scan(uri: Uri, fromCamera: Boolean) {
+        reading = true
+        scanMessage = null
+        scope.launch {
+            val result = ReceiptScanner.read(ctx, uri)
+            if (fromCamera) ReceiptScanner.clear(ctx)
+            reading = false
+            when (result) {
+                is ReceiptScanner.Result.Failed -> {
+                    scanOk = false
+                    scanMessage = "⚠️ ${result.reason}. Tente de novo ou digite o valor."
+                }
+                is ReceiptScanner.Result.Ok -> {
+                    val r = result.receipt
+                    kind = EntryKind.EXPENSE
+                    r.total?.let { amount = Format.input(it) }
+                    r.description?.let { note = it }
+                    r.category?.let { c -> if (c.label in EXPENSE_CATEGORIES) expenseCategory = c.label }
+                    receiptAt = ReceiptReader.whenOf(r, System.currentTimeMillis(), ZoneId.systemDefault())
+                    useReceiptDate = true
+                    scanOk = r.total != null && r.totalSource == TotalSource.LABELED
+                    scanMessage = receiptMessage(r)
+                }
+            }
+        }
+    }
+
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
+        val uri = photoUri?.let(Uri::parse)
+        photoUri = null
+        if (taken && uri != null) scan(uri, fromCamera = true) else ReceiptScanner.clear(ctx)
+    }
+    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) scan(uri, fromCamera = false)
+    }
 
     val amountValue = Format.parse(amount)
     val valid = amountValue != null && amountValue > 0 && (kind == EntryKind.EXPENSE || isBlankOrNumber(km))
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!reading) onDismiss() },
         title = { Text(if (initial == null) "Novo lançamento" else "Editar lançamento") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -882,6 +944,30 @@ private fun EntryDialog(initial: FinanceEntry?, onDismiss: () -> Unit, onSave: (
                         )
                     }
                 } else {
+                    ReceiptButtons(
+                        reading = reading,
+                        onCamera = {
+                            val uri = ReceiptScanner.newPhotoUri(ctx)
+                            photoUri = uri.toString()
+                            try {
+                                camera.launch(uri)
+                            } catch (e: ActivityNotFoundException) {
+                                photoUri = null
+                                scanOk = false
+                                scanMessage = "⚠️ Nenhum app de câmera encontrado. Use a Galeria ou digite o valor."
+                            }
+                        },
+                        onGallery = {
+                            gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                    )
+                    scanMessage?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (scanOk) MappColors.Teal else MappColors.Loss,
+                        )
+                    }
                     Text("Categoria", style = MaterialTheme.typography.labelMedium)
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         EXPENSE_CATEGORIES.forEach { c ->
@@ -900,13 +986,25 @@ private fun EntryDialog(initial: FinanceEntry?, onDismiss: () -> Unit, onSave: (
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                val at = receiptAt
+                if (kind == EntryKind.EXPENSE && at != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Lançar na data da nota (${Format.dayTime(at)})",
+                            Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Switch(checked = useReceiptDate, onCheckedChange = { useReceiptDate = it })
+                    }
+                }
             }
         },
         confirmButton = {
             TextButton(
-                enabled = valid,
+                enabled = valid && !reading,
                 onClick = {
                     val income = kind == EntryKind.INCOME
+                    val noteAt = receiptAt?.takeIf { !income && useReceiptDate }
                     onSave(
                         FinanceEntry(
                             id = initial?.id ?: 0,
@@ -916,14 +1014,51 @@ private fun EntryDialog(initial: FinanceEntry?, onDismiss: () -> Unit, onSave: (
                             platform = if (income) platform else null,
                             km = if (income) Format.parse(km)?.takeIf { it > 0 } else null,
                             note = note.trim().ifEmpty { null },
-                            atMillis = initial?.atMillis ?: System.currentTimeMillis(),
+                            atMillis = noteAt ?: initial?.atMillis ?: System.currentTimeMillis(),
                         )
                     )
                 },
             ) { Text("Salvar") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+        dismissButton = { TextButton(enabled = !reading, onClick = onDismiss) { Text("Cancelar") } },
     )
+}
+
+/** 📷 Foto da nota e Galeria; lendo, mostra o progresso no lugar. */
+@Composable
+private fun ReceiptButtons(reading: Boolean, onCamera: () -> Unit, onGallery: () -> Unit) {
+    if (reading) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            Text("Lendo a nota…", style = MaterialTheme.typography.bodyMedium)
+        }
+        return
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedButton(onClick = onCamera) {
+            Icon(Icons.Outlined.PhotoCamera, contentDescription = null, Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Foto da nota")
+        }
+        TextButton(onClick = onGallery) {
+            Icon(Icons.Outlined.Image, contentDescription = null, Modifier.size(18.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("Galeria")
+        }
+    }
+}
+
+/** O que a foto deu, para conferir antes de salvar. */
+private fun receiptMessage(r: Receipt): String {
+    val total = r.total
+    return when {
+        !r.hasText -> "⚠️ Não achei texto na foto. Fotografe a nota inteira, reta e com luz, ou digite o valor."
+        total == null -> "⚠️ Li a nota, mas não achei o valor. Digite o valor" +
+            (if (r.description != null) " (a observação já foi preenchida)." else ".")
+        r.totalSource == TotalSource.LARGEST ->
+            "⚠️ Não achei a linha do total: usei o maior valor da nota (${Format.brl(total)}). Confira antes de salvar."
+        else -> "✓ Nota lida: ${Format.brl(total)}" + (r.description?.let { " · $it" } ?: "") + ". Confira antes de salvar."
+    }
 }
 
 /**
