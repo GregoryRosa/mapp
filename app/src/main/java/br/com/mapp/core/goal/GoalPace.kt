@@ -97,6 +97,11 @@ sealed interface GoalForecast {
         val workedDays: Int,
         val grossPerDay: Double? = null,
         val fixedPerDay: Double = 0.0,
+        /** Lucro por dia rodado que fecha a meta certinho nos [daysLeft] dias que faltam (contando hoje). */
+        val neededPerDay: Double? = null,
+        /** O mesmo em bruto. */
+        val neededGrossPerDay: Double? = null,
+        val daysLeft: Int = 0,
     ) : GoalForecast
 
     /**
@@ -116,7 +121,17 @@ sealed interface GoalForecast {
         val grossPerDay: Double? = null,
         val fixedPerDay: Double = 0.0,
         val neededGrossPerDay: Double? = null,
+        /**
+         * Fora de alcance: o que precisa por dia passa de [OUT_OF_REACH] vezes o ritmo (ou nem assim
+         * fecha) — com custo fixo a pagar, o lucro acima da meta do dia vai para ele.
+         */
+        val outOfReach: Boolean = false,
     ) : GoalForecast
+
+    companion object {
+        /** Precisar de mais que isso vezes o ritmo atual por dia = fora de alcance. */
+        const val OUT_OF_REACH = 2.5
+    }
 }
 
 /**
@@ -249,8 +264,6 @@ object GoalPace {
         val fixedPerDay = fixed?.let { fairFixedPerDay(it, today, todayChance, worked, habit) } ?: 0.0
         val perDay = perDayMargin - fixedPerDay
         val grossPerDay = gross?.let { (if (countsToday) it else it - todayGross) / workedDays }
-        projection.reachedOn?.let { return GoalForecast.ReachOn(it, perDay, workedDays, grossPerDay, fixedPerDay) }
-
         // Dias que ainda deve rodar, contando hoje inteiro (ainda dá para rodar mais): pelo costume.
         val expected = todayChance + future.sumOf { habit.chance(it) }
         val left = if (expected <= 0.0) 0 else Math.round(expected).toInt().coerceAtLeast(1)
@@ -261,6 +274,15 @@ object GoalPace {
         val neededMargin = needRatio?.let { it * avgWeight }
         // Bruto que dá esse lucro antes dos fixos, pela proporção do período.
         val marginRate = gross?.takeIf { it > 0 && margin > 0 }?.let { margin / it }
+        val neededGross = if (neededMargin != null && marginRate != null) neededMargin / marginRate else null
+        projection.reachedOn?.let {
+            return GoalForecast.ReachOn(
+                it, perDay, workedDays, grossPerDay, fixedPerDay,
+                neededPerDay = neededMargin?.let { m -> m - fixedPerDay },
+                neededGrossPerDay = neededGross,
+                daysLeft = left,
+            )
+        }
         return GoalForecast.Short(
             projected = projection.net,
             missing = goal - projection.net,
@@ -271,7 +293,9 @@ object GoalPace {
             habit = habit,
             grossPerDay = grossPerDay,
             fixedPerDay = fixedPerDay,
-            neededGrossPerDay = if (neededMargin != null && marginRate != null) neededMargin / marginRate else null,
+            neededGrossPerDay = neededGross,
+            outOfReach = left > 0 &&
+                (neededMargin == null || (perDayMargin > 0 && neededMargin > GoalForecast.Short.OUT_OF_REACH * perDayMargin)),
         )
     }
 
