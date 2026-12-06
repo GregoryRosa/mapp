@@ -77,8 +77,8 @@
   <li>ofertas lidas, corridas, jornadas, ganhos, gastos, metas e relatórios;</li>
   <li>custos do veículo, perfis de filtro, zonas desenhadas e pins;</li>
   <li>preferências de aparência (card, notificação, botão flutuante);</li>
-  <li>foto da nota fiscal, quando você lança um gasto pela câmera ou pela galeria: o texto é reconhecido
-      <strong>dentro do celular</strong> para preencher o valor e a descrição; a foto tirada pela câmera
+  <li>foto da nota fiscal, quando você lança um gasto pela câmera ou pela galeria: o texto e o QR Code são
+      reconhecidos <strong>dentro do celular</strong> para preencher o valor e a descrição; a foto tirada pela câmera
       fica só na pasta temporária do app e é apagada logo depois da leitura;</li>
   <li>localização do GPS, usada <strong>em tempo real</strong> para o mini mapa, para avisar se a
       coleta ou o destino caem numa zona marcada por você e para somar os km da jornada. O trajeto
@@ -102,6 +102,12 @@
     <strong>Foto da rua e satélite (opcional).</strong> Só funciona se você colar a <em>sua</em> chave
     das APIs do Google dentro do app. Nesse caso, a coordenada da coleta, das paradas e do destino é
     enviada ao Google para trazer a imagem. Sem a chave, nada é enviado.
+  </li>
+  <li>
+    <strong>Nota fiscal pelo QR Code (opcional).</strong> Ao lançar um gasto pela foto da nota, se a opção
+    "Buscar os itens na SEFAZ pelo QR Code da nota" estiver ligada, o MApp abre o link impresso no QR Code da
+    nota no site da Secretaria da Fazenda do estado, como faria a câmera do celular. Vai só esse link (a chave
+    de acesso da nota, que identifica a loja e a compra); a foto, as corridas e a sua localização não vão.
   </li>
   <li>
     <strong>Chat de suporte.</strong> Quando você abre um chamado, são enviadas e guardadas: as

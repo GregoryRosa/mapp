@@ -878,7 +878,9 @@ private fun EntryDialog(initial: FinanceEntry?, onDismiss: () -> Unit, onSave: (
     // Foto da nota (só gasto): lida no aparelho, preenche valor, observação, categoria e a data da nota.
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var reading by remember { mutableStateOf(false) }
+    // Texto do que está lendo (null = parado): "Lendo a nota…", "Consultando a nota na SEFAZ…".
+    var reading by remember { mutableStateOf<String?>(null) }
+    var sefazOn by remember { mutableStateOf(ReceiptScanner.sefazOn(ctx)) }
     var scanMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var scanOk by rememberSaveable { mutableStateOf(true) }
     var receiptAt by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -886,12 +888,12 @@ private fun EntryDialog(initial: FinanceEntry?, onDismiss: () -> Unit, onSave: (
     var photoUri by rememberSaveable { mutableStateOf<String?>(null) }
 
     fun scan(uri: Uri, fromCamera: Boolean) {
-        reading = true
+        reading = "Lendo a nota…"
         scanMessage = null
         scope.launch {
-            val result = ReceiptScanner.read(ctx, uri)
+            val result = ReceiptScanner.read(ctx, uri, sefazOn) { stage -> reading = stage }
             if (fromCamera) ReceiptScanner.clear(ctx)
-            reading = false
+            reading = null
             when (result) {
                 is ReceiptScanner.Result.Failed -> {
                     scanOk = false
@@ -905,9 +907,9 @@ private fun EntryDialog(initial: FinanceEntry?, onDismiss: () -> Unit, onSave: (
                     r.category?.let { c -> if (c.label in EXPENSE_CATEGORIES) expenseCategory = c.label }
                     receiptAt = ReceiptReader.whenOf(r, System.currentTimeMillis(), ZoneId.systemDefault())
                     useReceiptDate = true
-                    scanOk = r.total != null && r.totalSource == TotalSource.LABELED &&
+                    scanOk = r.total != null && r.totalSource != TotalSource.LARGEST &&
                         (r.items.isEmpty() || r.itemsSum == null || r.itemsMatch)
-                    scanMessage = receiptMessage(r)
+                    scanMessage = receiptMessage(r, result.lookup, sefazOn)
                 }
             }
         }
@@ -926,7 +928,7 @@ private fun EntryDialog(initial: FinanceEntry?, onDismiss: () -> Unit, onSave: (
     val valid = amountValue != null && amountValue > 0 && (kind == EntryKind.EXPENSE || isBlankOrNumber(km))
 
     AlertDialog(
-        onDismissRequest = { if (!reading) onDismiss() },
+        onDismissRequest = { if (reading == null) onDismiss() },
         title = { Text(if (initial == null) "Novo lançamento" else "Editar lançamento") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -968,6 +970,19 @@ private fun EntryDialog(initial: FinanceEntry?, onDismiss: () -> Unit, onSave: (
                             gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         },
                     )
+                    // QR Code da nota → itens e valores exatos da SEFAZ (vai só o link do QR, com internet).
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Buscar os itens na SEFAZ pelo QR Code da nota",
+                            Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Switch(
+                            checked = sefazOn,
+                            onCheckedChange = { sefazOn = it; ReceiptScanner.setSefazOn(ctx, it) },
+                            enabled = reading == null,
+                        )
+                    }
                     scanMessage?.let {
                         Text(
                             it,
@@ -1010,7 +1025,7 @@ private fun EntryDialog(initial: FinanceEntry?, onDismiss: () -> Unit, onSave: (
         },
         confirmButton = {
             TextButton(
-                enabled = valid && !reading,
+                enabled = valid && reading == null,
                 onClick = {
                     val income = kind == EntryKind.INCOME
                     val noteAt = receiptAt?.takeIf { !income && useReceiptDate }
@@ -1029,17 +1044,17 @@ private fun EntryDialog(initial: FinanceEntry?, onDismiss: () -> Unit, onSave: (
                 },
             ) { Text("Salvar") }
         },
-        dismissButton = { TextButton(enabled = !reading, onClick = onDismiss) { Text("Cancelar") } },
+        dismissButton = { TextButton(enabled = reading == null, onClick = onDismiss) { Text("Cancelar") } },
     )
 }
 
-/** 📷 Foto da nota e Galeria; lendo, mostra o progresso no lugar. */
+/** 📷 Foto da nota e Galeria; lendo, mostra o que está fazendo no lugar. */
 @Composable
-private fun ReceiptButtons(reading: Boolean, onCamera: () -> Unit, onGallery: () -> Unit) {
-    if (reading) {
+private fun ReceiptButtons(reading: String?, onCamera: () -> Unit, onGallery: () -> Unit) {
+    if (reading != null) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-            Text("Lendo a nota…", style = MaterialTheme.typography.bodyMedium)
+            Text(reading, style = MaterialTheme.typography.bodyMedium)
         }
         return
     }
@@ -1057,13 +1072,31 @@ private fun ReceiptButtons(reading: Boolean, onCamera: () -> Unit, onGallery: ()
     }
 }
 
-/** O que a foto deu, para conferir antes de salvar. */
-private fun receiptMessage(r: Receipt): String {
+/** O que a foto (e a SEFAZ, pelo QR Code) deu, para conferir antes de salvar. */
+private fun receiptMessage(r: Receipt, lookup: ReceiptScanner.Lookup, sefazOn: Boolean): String {
+    val head = when (lookup) {
+        is ReceiptScanner.Lookup.Failed -> "QR Code lido, mas ${lookup.reason}. " +
+            if (r.totalSource == TotalSource.QR_CODE) "O total veio do QR Code e os itens, da foto." else "Usei a foto."
+        is ReceiptScanner.Lookup.Off ->
+            if (r.totalSource == TotalSource.QR_CODE) "Total do QR Code da nota (consulta na SEFAZ desligada)." else null
+        else -> null
+    }
+    val body = receiptBody(r)
+    val tip = "Dica: com o QR Code da nota na foto, o MApp busca os itens exatos na SEFAZ."
+        .takeIf { lookup is ReceiptScanner.Lookup.NoQr && sefazOn && r.totalSource != null && !r.itemsMatch }
+    return listOfNotNull(head, body, tip).joinToString("\n")
+}
+
+private fun receiptBody(r: Receipt): String {
     val total = r.total
     val n = r.items.size
     val items = if (n == 1) "1 item" else "$n itens"
     val sum = r.itemsSum
     return when {
+        r.totalSource == TotalSource.SEFAZ && total != null ->
+            "✓ Nota conferida na SEFAZ: ${Format.brl(total)} · $items com os valores exatos" +
+                (if (r.spreadDiscount > 0) " (desconto de ${Format.brl(r.spreadDiscount)} dividido entre eles)" else "") +
+                ". Confira antes de salvar."
         !r.hasText -> "⚠️ Não achei texto na foto. Fotografe a nota inteira, reta e com luz, ou digite o valor."
         total == null -> "⚠️ Li a nota, mas não achei o valor. Digite o valor" +
             (if (r.description != null) " (a observação já foi preenchida)." else ".")

@@ -104,6 +104,8 @@ dependencies {
     // ML Kit: se o Play Console avisar "Tamanho da página de memória: não compatível com 16 KB",
     // a correção é subir esta versão (as bibliotecas nativas do ML Kit é que precisam do alinhamento).
     implementation(libs.mlkit.text)
+    // QR Code da nota fiscal (Lançar → Gasto → Foto da nota), com o modelo embutido: lido no aparelho.
+    implementation(libs.mlkit.barcode)
 
     // Assinatura mensal pela Google Play.
     implementation(libs.billing)
