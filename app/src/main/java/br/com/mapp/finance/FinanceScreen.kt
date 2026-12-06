@@ -82,7 +82,6 @@ import br.com.mapp.core.earnings.UberExtra
 import br.com.mapp.core.goal.GoalForecast
 import br.com.mapp.core.goal.GoalPace
 import br.com.mapp.core.goal.GoalPlan
-import br.com.mapp.core.goal.WeekGoals
 import br.com.mapp.core.goal.PaceFixed
 import br.com.mapp.core.goal.Routine
 import br.com.mapp.core.goal.RoutineOutlook
@@ -98,7 +97,6 @@ import br.com.mapp.core.shift.PeriodTotals
 import br.com.mapp.core.shift.ShiftMath
 import br.com.mapp.ui.MappColors
 import kotlinx.coroutines.launch
-import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
@@ -1132,17 +1130,10 @@ private fun GoalsDialog(
     onDismiss: () -> Unit,
     onSave: (Goals) -> Unit,
 ) {
-    var daily by remember { mutableStateOf(Format.input(goals.daily)) }
     var monthly by remember { mutableStateOf(Format.input(goals.monthly)) }
-    var byWeekday by remember { mutableStateOf(goals.byWeekday) }
-    var selected by remember { mutableStateOf(emptySet<DayOfWeek>()) }
-    var dayValue by remember { mutableStateOf("") }
-    val valid = isBlankOrNumber(daily) && isBlankOrNumber(monthly)
-    // A lista da semana já mostra a meta geral que está sendo digitada agora.
-    val preview = Goals(daily = Format.parse(daily)?.takeIf { it > 0 }, byWeekday = byWeekday)
-    val dayGoal = Format.parse(dayValue)?.takeIf { it > 0 }
-    // A meta mensal que está sendo digitada, dividida pelas semanas do mês (pesando as metas dos dias).
-    val monthlyPreview = preview.copy(monthly = Format.parse(monthly)?.takeIf { it > 0 })
+    val valid = isBlankOrNumber(monthly)
+    // Só a meta mensal: o MApp divide sozinho pelos dias (folga do outro emprego pesa mais).
+    val monthlyPreview = Goals(monthly = Format.parse(monthly)?.takeIf { it > 0 })
     val slices = remember(monthlyPreview, month, factor) { GoalPlan.monthWeeks(monthlyPreview, month, factor) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1153,17 +1144,11 @@ private fun GoalsDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    "As metas são do lucro líquido: o que sobra depois de descontar o custo do carro " +
+                    "A meta é do lucro líquido: o que sobra depois de descontar o custo do carro " +
                         "(desgaste por km e custos fixos em % do valor das corridas, de Custos fixos) e os gastos lançados.",
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.SemiBold,
                 )
-                MoneyField("Meta geral do dia", daily, { daily = it })
-                Text(
-                    "Vale nos dias sem meta própria. Deixe em branco para não usar meta.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                RoutineSection(routine, profile, today, onRoutine)
                 MoneyField("Meta mensal", monthly, { monthly = it })
                 MonthGoalCheckText(
                     Format.parse(monthly)?.takeIf { it > 0 }, typical, workDays, fixedTotal,
@@ -1191,92 +1176,23 @@ private fun GoalsDialog(
                         }
                     }
                     Text(
-                        (if (GoalPlan.hasDayGoals(monthlyPreview)) {
-                            "Dividida pelo peso da meta de cada dia (dia de meta maior leva mais). "
-                        } else {
-                            "Dividida igual pelos dias do mês. "
-                        }) +
+                        "O MApp divide sozinho pelos dias do mês. " +
                             (if (routine.otherJob && profile.offFactor > 1.0) {
                                 "Folga do outro emprego vale ~${"%.1f".format(profile.offFactor).replace('.', ',')} dias comuns. "
                             } else {
                                 ""
                             }) + "Semana que vira o mês soma a parte de cada mês. A meta de cada dia (seção Hoje " +
-                            "e anel do ícone M) também sai da meta mensal, do mesmo jeito; as metas por dia " +
-                            "abaixo viram o peso de cada dia.",
+                            "e anel do ícone M) sai daqui do mesmo jeito.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                SectionTitle("Meta por dia da semana")
-                Text(
-                    "Toque nos dias, digite o valor e Aplicar. Dá para marcar vários de uma vez.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                WeekGoals.DAYS.chunked(4).forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        row.forEach { d ->
-                            FilterChip(
-                                selected = d in selected,
-                                onClick = { selected = if (d in selected) selected - d else selected + d },
-                                label = { Text(WeekGoals.short(d)) },
-                            )
-                        }
-                    }
-                }
-                MoneyField(
-                    "Meta destes dias",
-                    dayValue,
-                    { dayValue = it },
-                    Modifier.fillMaxWidth(),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(
-                        enabled = selected.isNotEmpty() && dayGoal != null,
-                        onClick = {
-                            byWeekday = WeekGoals.withDays(preview, selected, dayGoal).byWeekday
-                            selected = emptySet()
-                            dayValue = ""
-                        },
-                    ) { Text("Aplicar") }
-                    TextButton(
-                        enabled = selected.isNotEmpty(),
-                        onClick = {
-                            byWeekday = WeekGoals.withDays(preview, selected, null).byWeekday
-                            selected = emptySet()
-                            dayValue = ""
-                        },
-                    ) { Text("Usar a geral") }
-                }
-                WeekGoals.groups(preview).forEach { g ->
-                    val own = WeekGoals.own(preview, g.days.first()) != null
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                selected = g.days.toSet()
-                                dayValue = Format.input(g.goal)
-                            }
-                            .padding(vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(g.label, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-                        Text(
-                            if (g.goal == null) "sem meta" else Format.brl(g.goal) + if (own) "" else " (geral)",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (own) MappColors.Teal else MappColors.TextDim,
-                        )
-                    }
-                }
+                RoutineSection(routine, profile, today, onRoutine)
             }
         },
         confirmButton = {
             TextButton(enabled = valid, onClick = {
-                onSave(
-                    Goals(
-                        daily = Format.parse(daily)?.takeIf { it > 0 },
-                        monthly = Format.parse(monthly)?.takeIf { it > 0 },
-                        byWeekday = byWeekday,
-                    )
-                )
+                // Salvar limpa as metas do dia antigas (geral e por dia da semana): tudo sai da mensal.
+                onSave(Goals(monthly = Format.parse(monthly)?.takeIf { it > 0 }))
             }) { Text("Salvar") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
