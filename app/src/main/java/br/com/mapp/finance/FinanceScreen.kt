@@ -2,9 +2,8 @@
 
 package br.com.mapp.finance
 
-import br.com.mapp.ui.Routes
-import br.com.mapp.ui.SupportTab
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -20,9 +19,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -48,6 +52,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SelectableDates
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -64,20 +69,22 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import br.com.mapp.overlay.OverlayPrefs
-import br.com.mapp.overlay.ShiftTracker
 import br.com.mapp.MappApp
-import br.com.mapp.core.model.Platform
-import br.com.mapp.core.model.VehicleCostConfig
-import br.com.mapp.core.repo.EntryKind
-import br.com.mapp.core.repo.FinanceEntry
 import br.com.mapp.core.earnings.UberExtra
 import br.com.mapp.core.goal.GoalForecast
 import br.com.mapp.core.goal.GoalPace
@@ -90,17 +97,25 @@ import br.com.mapp.core.goal.Routines
 import br.com.mapp.core.goal.TypicalDay
 import br.com.mapp.core.goal.TypicalDays
 import br.com.mapp.core.goal.WorkDays
-import br.com.mapp.core.shift.FixedPlan
+import br.com.mapp.core.model.Platform
+import br.com.mapp.core.model.VehicleCostConfig
+import br.com.mapp.core.repo.EntryKind
+import br.com.mapp.core.repo.FinanceEntry
 import br.com.mapp.core.repo.Goals
 import br.com.mapp.core.shift.CostSplit
+import br.com.mapp.core.shift.FixedPlan
 import br.com.mapp.core.shift.PeriodTotals
 import br.com.mapp.core.shift.ShiftMath
+import br.com.mapp.overlay.OverlayPrefs
+import br.com.mapp.overlay.ShiftTracker
 import br.com.mapp.ui.MappColors
-import kotlinx.coroutines.launch
+import br.com.mapp.ui.Routes
+import br.com.mapp.ui.SupportTab
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.ZoneOffset
+import kotlinx.coroutines.launch
 
 private val EXPENSE_CATEGORIES = listOf("Combustível", "Manutenção", "Alimentação", "Lavagem", "Outros")
 private const val OTHER_PLATFORM = "Outros"
@@ -1043,6 +1058,65 @@ private fun OffDaysCalendar(routine: Routine, today: LocalDate, onToggle: (Local
  * Embaixo da meta mensal no 🚩 Metas (pedido do dono, 06/12/2026): o dia normal dele (média dos últimos 30
  * dias sem os dias fora da curva) e se a meta digitada cabe nele, para não pôr uma meta inviável.
  */
+private const val OUTLIER_HELP = "outlierHelp"
+
+/**
+ * Botão (?) dos dias fora da curva: toque abre um balão com cada dia (data e bruto) e se ficou acima do
+ * normal — talvez folga do outro emprego não marcada — ou abaixo (dia curto). Toque fora fecha.
+ */
+@Composable
+private fun OutlierHelp(typical: TypicalDay, otherJob: Boolean) {
+    var open by remember { mutableStateOf(false) }
+    Box(
+        Modifier
+            .size(18.dp)
+            .clip(CircleShape)
+            .border(1.dp, MappColors.Teal, CircleShape)
+            .clickable { open = !open },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text("?", fontSize = 11.sp, lineHeight = 11.sp, fontWeight = FontWeight.Bold, color = MappColors.Teal)
+        if (open) {
+            Popup(
+                alignment = Alignment.TopCenter,
+                offset = IntOffset(0, 64),
+                onDismissRequest = { open = false },
+                properties = PopupProperties(focusable = true),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.inverseSurface,
+                    contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                    shadowElevation = 8.dp,
+                    modifier = Modifier.widthIn(max = 300.dp).clickable { open = false },
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Dias fora da curva", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Ficam fora da média: bruto abaixo de ${Format.brlWhole(typical.low)} ou acima de " +
+                                "${Format.brlWhole(typical.high)} (metade e 1,5× do seu dia típico).",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        typical.outlierDays.sortedBy { it.date }.forEach { d ->
+                            val high = typical.isHigh(d)
+                            Text(
+                                "• ${shortDate(d.date)}: ${Format.brlWhole(d.gross)}" +
+                                    (if (d.hours > 0) " em ${hoursText(d.hours)}" else "") + " — " +
+                                    when {
+                                        high && otherJob -> "bem acima: folga do outro emprego? Marque no calendário"
+                                        high -> "bem acima do normal"
+                                        else -> "bem abaixo: dia curto"
+                                    },
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun MonthGoalCheckText(
     goal: Double?,
@@ -1079,12 +1153,33 @@ private fun MonthGoalCheckText(
         ""
     }
     val daysText = if (withOff) "~$days dias comuns e ~${Math.round(offDays)} folgas" else "~$days dias"
+    val rest = ")$offText. Rodando $daysText no mês" +
+        (if (fixedTotal > 0) " e pagando ${Format.brlWhole(fixedTotal)} de custo fixo" else "") +
+        ", sobra ~${Format.brlWhole(possible.coerceAtLeast(0.0))} de lucro."
+    // (?) logo depois de "fora da curva não entram": toque mostra quais dias foram e por quê.
+    val help = typical.outlierDays.isNotEmpty()
     Text(
-        "📊 Seu $dayName: ${Format.brlWhole(typical.gross)} de bruto, ${Format.brlWhole(typical.margin)} depois do " +
-            "desgaste (média de ${typical.days} dias$outliers)$offText. Rodando $daysText no mês" +
-            (if (fixedTotal > 0) " e pagando ${Format.brlWhole(fixedTotal)} de custo fixo" else "") +
-            ", sobra ~${Format.brlWhole(possible.coerceAtLeast(0.0))} de lucro.",
+        buildAnnotatedString {
+            append(
+                "📊 Seu $dayName: ${Format.brlWhole(typical.gross)} de bruto, ${Format.brlWhole(typical.margin)} depois do " +
+                    "desgaste (média de ${typical.days} dias$outliers",
+            )
+            if (help) {
+                append(" ")
+                appendInlineContent(OUTLIER_HELP, "(?)")
+            }
+            append(rest)
+        },
         style = MaterialTheme.typography.bodySmall,
+        inlineContent = if (help) {
+            mapOf(
+                OUTLIER_HELP to InlineTextContent(Placeholder(18.sp, 18.sp, PlaceholderVerticalAlign.TextCenter)) {
+                    OutlierHelp(typical, withOff)
+                },
+            )
+        } else {
+            emptyMap()
+        },
     )
     if (goal == null) return
     val c = TypicalDays.check(goal, typical, workDays, fixedTotal, off, offDays)

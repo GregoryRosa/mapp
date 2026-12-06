@@ -14,7 +14,23 @@ data class WorkedDay(val date: LocalDate, val gross: Double, val margin: Double,
  * O dia de trabalho normal: médias dos dias rodados que **não** ficaram fora da curva. [days] = dias que
  * entraram na média; [outliers] = dias fora da curva (bem acima ou bem abaixo do normal) que ficaram de fora.
  */
-data class TypicalDay(val gross: Double, val margin: Double, val days: Int, val outliers: Int, val hours: Double = 0.0)
+data class TypicalDay(
+    val gross: Double,
+    val margin: Double,
+    val days: Int,
+    val outliers: Int,
+    val hours: Double = 0.0,
+    /** Os dias fora da curva (data e bruto), para mostrar quais foram — o (?) do 🚩 Metas. */
+    val outlierDays: List<WorkedDay> = emptyList(),
+    /** Mediana do bruto: fora da curva = abaixo de [low] ou acima de [high]. */
+    val median: Double = gross,
+) {
+    val low: Double get() = median * TypicalDays.LOW
+    val high: Double get() = median * TypicalDays.HIGH
+
+    /** O dia fora da curva ficou acima do normal (folga não marcada?) — senão, abaixo (dia curto). */
+    fun isHigh(day: WorkedDay): Boolean = day.gross > high
+}
 
 /**
  * A meta do mês cabe no dia normal? [possible] = lucro líquido que o dia normal dá no mês ([TypicalDay.margin]
@@ -81,6 +97,8 @@ object TypicalDays {
             days = kept.size,
             outliers = withRides.size - kept.size,
             hours = kept.sumOf { it.hours } / kept.size,
+            outlierDays = withRides.filter { it !in kept },
+            median = median,
         )
     }
 
