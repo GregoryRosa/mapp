@@ -81,6 +81,7 @@ import br.com.mapp.core.goal.GoalForecast
 import br.com.mapp.core.goal.GoalPace
 import br.com.mapp.core.goal.GoalPlan
 import br.com.mapp.core.goal.WeekGoals
+import br.com.mapp.core.goal.WorkDays
 import br.com.mapp.core.repo.Goals
 import br.com.mapp.core.shift.CostSplit
 import br.com.mapp.core.shift.PeriodTotals
@@ -186,13 +187,23 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
     val weekGoal = remember(goals, monday) { GoalPlan.weekGoal(goals, monday) }
     val weekProgress = ReportMath.goalProgress(weekTotals.net, weekGoal?.amount)
     val monthProgress = ReportMath.goalProgress(monthTotals.net, goals.monthly)
-    // Em que dia bate a meta no ritmo atual (ou quanto fica faltando).
+    // Em que dia bate a meta no ritmo atual (ou quanto fica faltando). Ritmo = lucro por DIA RODADO
+    // (folga não puxa a média); os dias que faltam contam pelo costume de cada dia da semana.
+    val shiftHistory by remember { ShiftTracker.history(ctx) }.collectAsStateWithLifecycle()
+    val workedDays = remember(shiftHistory, openShift) { WorkDays.of(shiftHistory + listOfNotNull(openShift), zone) }
+    val habit = remember(workedDays, todayDate) { WorkDays.habit(workedDays, todayDate) }
+    val workingToday = openShift != null || todayDate in workedDays || todayTotals.rides > 0
     val weight = { d: LocalDate -> GoalPlan.weight(goals, d) }
+    val worked = { d: LocalDate -> d in workedDays }
     val weekForecast = weekProgress?.let {
-        GoalPace.forecast(it.goal, weekTotals.net, todayTotals.net, GoalPlan.weekDays(monday), todayDate, weight)
+        GoalPace.forecast(
+            it.goal, weekTotals.net, todayTotals.net, GoalPlan.weekDays(monday), todayDate, weight, worked, workingToday, habit,
+        )
     }
     val monthForecast = monthProgress?.let {
-        GoalPace.forecast(it.goal, monthTotals.net, todayTotals.net, GoalPlan.daysOf(yearMonth), todayDate, weight)
+        GoalPace.forecast(
+            it.goal, monthTotals.net, todayTotals.net, GoalPlan.daysOf(yearMonth), todayDate, weight, worked, workingToday, habit,
+        )
     }
     val monthCosts = remember(monthTotals) { CostSplit.breakdown(monthTotals) }
     // Meses fechados (dia 1 ao último dia), do mais recente para trás; só os que tiveram movimento.
@@ -237,7 +248,7 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
                     totals = weekTotals,
                     goal = weekProgress,
                     goalHint = true,
-                    forecast = weekForecast?.let { forecastText(it, todayDate, "a semana") },
+                    forecast = weekForecast?.let { forecastText(it, todayDate, "a semana", "da semana") },
                     noGoalText = "Sem meta da semana: defina a meta mensal na bandeira (ela é dividida pelas semanas).",
                 )
             }
@@ -248,7 +259,7 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
                     totals = monthTotals,
                     goal = monthProgress,
                     goalHint = true,
-                    forecast = monthForecast?.let { forecastText(it, todayDate, "o mês") },
+                    forecast = monthForecast?.let { forecastText(it, todayDate, "o mês", "do mês") },
                     footer = {
                         if (!monthCosts.isEmpty) {
                             HorizontalDivider(Modifier.padding(vertical = 4.dp))
@@ -409,14 +420,15 @@ private fun dayTitle(date: LocalDate, today: LocalDate): String {
 }
 
 /**
- * Previsão da meta no ritmo atual, para o card do período ([period] = "o mês" / "a semana").
+ * Previsão da meta no ritmo atual, para o card do período ([period] = "o mês" / "a semana", [ofPeriod] =
+ * "do mês" / "da semana"). Ritmo = lucro médio por dia rodado; os dias que faltam, pelo costume.
  * null = meta já batida (o card já diz).
  */
-private fun forecastText(f: GoalForecast, today: LocalDate, period: String): String? = when (f) {
+private fun forecastText(f: GoalForecast, today: LocalDate, period: String, ofPeriod: String): String? = when (f) {
     GoalForecast.Reached -> null
     GoalForecast.NoPace -> "Ainda sem lucro neste período para calcular o ritmo."
     is GoalForecast.ReachOn -> {
-        val pace = "No ritmo atual (lucro médio de ${Format.brl(f.perDay)}/dia)"
+        val pace = "No ritmo atual (lucro médio de ${Format.brl(f.perDay)} por dia rodado, ${daysText(f.workedDays)})"
         when (f.date) {
             today -> "📈 $pace, você bate a meta hoje."
             today.plusDays(1) -> "📈 $pace, você bate a meta amanhã (${shortDate(f.date)})."
@@ -424,17 +436,31 @@ private fun forecastText(f: GoalForecast, today: LocalDate, period: String): Str
         }
     }
     is GoalForecast.Short -> buildString {
-        append("📉 No ritmo atual (lucro médio de ${Format.brl(f.perDay)}/dia), não bate: fecha $period com ")
-        append("~${Format.brl(f.projected)}, faltando ${Format.brl(f.missing)}.")
+        append("📉 No ritmo atual (lucro médio de ${Format.brl(f.perDay)} por dia rodado, ${daysText(f.workedDays)}), ")
+        append("não bate: fecha $period com ~${Format.brl(f.projected)}, faltando ${Format.brl(f.missing)}.")
         val need = f.neededPerDay
         if (need != null) {
+            val habit = f.habit
             append(
-                if (f.daysLeft == 1) " Para bater, precisa de ${Format.brl(need)} hoje."
-                else " Para bater, precisa de ${Format.brl(need)} por dia nos ${f.daysLeft} dias que restam (contando hoje)."
+                when {
+                    !habit.fromHistory && f.daysLeft == 1 -> " Para bater, precisa de ${Format.brl(need)} hoje."
+                    !habit.fromHistory ->
+                        " Para bater, precisa de ${Format.brl(need)} por dia nos ${f.daysLeft} dias que restam " +
+                            "(contando hoje e rodando todos — ainda pouco histórico para saber suas folgas)."
+                    f.daysLeft == 1 ->
+                        " Para bater, precisa de ${Format.brl(need)} no ~1 dia que você costuma rodar até o fim $ofPeriod " +
+                            "(você roda ~${Math.round(habit.daysPerWeek).coerceAtLeast(1)} dias por semana)."
+                    else ->
+                        " Para bater, precisa de ${Format.brl(need)} por dia rodado nos ~${f.daysLeft} dias que você costuma " +
+                            "rodar até o fim $ofPeriod, contando hoje (você roda ~${Math.round(habit.daysPerWeek).coerceAtLeast(1)} dias por semana)."
+                }
             )
         }
     }
 }
+
+/** "1 dia" / "4 dias". */
+private fun daysText(n: Int): String = if (n == 1) "1 dia" else "$n dias"
 
 /** "22/11 (dom)". */
 private fun shortDate(date: LocalDate): String =
