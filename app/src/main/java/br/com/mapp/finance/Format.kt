@@ -31,6 +31,12 @@ object Format {
 
     fun brl(value: Double?): String = value?.let { brl(it) } ?: NONE
 
+    /** "R$ 1.234" — sem centavos, para estimativas (previsão da meta). */
+    fun brlWhole(value: Double): String {
+        val abs = whole.get()!!.format(kotlin.math.abs(Math.round(value).toDouble()))
+        return if (value < 0 && abs != "0") "-R$ $abs" else "R$ $abs"
+    }
+
     /** "12,3 km". */
     fun km(value: Double?): String = value?.let { "${oneDecimal.get()!!.format(it)} km" } ?: NONE
 

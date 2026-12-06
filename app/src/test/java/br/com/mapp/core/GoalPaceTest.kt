@@ -83,10 +83,24 @@ class GoalPaceTest {
 
     // --- Em que dia bate a meta no ritmo atual ---
 
+    private fun assertReach(date: LocalDate, perDay: Double, workedDays: Int, f: GoalForecast) {
+        val r = f as GoalForecast.ReachOn
+        assertEquals(date, r.date)
+        assertEquals(perDay, r.perDay, eps)
+        assertEquals(workedDays, r.workedDays)
+    }
+
+    @Test fun mesmo_batendo_diz_quanto_precisa_por_dia() {
+        // Seg 300, ter 250, quarta (hoje) 80: para fechar 1.800 certinho, 234 a mais por dia em 5 dias.
+        val f = GoalPace.forecast(1800.0, 630.0, 80.0, week, d(18), equal) as GoalForecast.ReachOn
+        assertEquals(5, f.daysLeft)
+        assertEquals((1800.0 - 630.0) / 5, f.neededPerDay!!, eps)
+    }
+
     @Test fun hoje_em_andamento_fecha_como_um_dia_normal() {
         // Seg 300, ter 250, quarta (hoje) 80 até agora: ritmo 275/dia.
         val f = GoalPace.forecast(1800.0, 630.0, 80.0, week, d(18), equal)
-        assertEquals(GoalForecast.ReachOn(d(22), 275.0, 2), f)
+        assertReach(d(22), 275.0, 2, f)
         val short = GoalPace.forecast(2000.0, 630.0, 80.0, week, d(18), equal) as GoalForecast.Short
         assertEquals(1925.0, short.projected, eps) // 550 + 275 × 5
         assertEquals(75.0, short.missing, eps)
@@ -104,12 +118,12 @@ class GoalPaceTest {
 
     @Test fun pode_bater_hoje_mesmo() {
         // Seg a ter 800 por dia; hoje 100 até agora: fecha hoje com 1.600 + 800.
-        assertEquals(GoalForecast.ReachOn(d(18), 800.0, 2), GoalPace.forecast(2200.0, 1700.0, 100.0, week, d(18), equal))
+        assertReach(d(18), 800.0, 2, GoalPace.forecast(2200.0, 1700.0, 100.0, week, d(18), equal))
     }
 
     @Test fun meta_de_lucro_aceita_dia_negativo() {
         // Lucro: seg 300, ter 250, quarta (hoje) −20 (só custo até agora). Antes quebrava (coerceIn).
-        assertEquals(GoalForecast.ReachOn(d(22), 275.0, 2), GoalPace.forecast(1800.0, 530.0, -20.0, week, d(18), equal))
+        assertReach(d(22), 275.0, 2, GoalPace.forecast(1800.0, 530.0, -20.0, week, d(18), equal))
         // Período só com custo: sem ritmo, sem erro.
         assertEquals(GoalForecast.NoPace, GoalPace.forecast(1800.0, -40.0, -40.0, week, d(18), equal))
     }
@@ -135,7 +149,7 @@ class GoalPaceTest {
         assertEquals(300.0, f.neededPerDay!!, eps) // 1.500 ÷ 5 dias
         // Dia 1 do mês: o ritmo é o de hoje (200 × 30 = 6.000).
         val month = GoalPlan.daysOf(nov)
-        assertEquals(GoalForecast.ReachOn(d(30), 200.0, 1), GoalPace.forecast(6000.0, 200.0, 200.0, month, d(1), equal))
+        assertReach(d(30), 200.0, 1, GoalPace.forecast(6000.0, 200.0, 200.0, month, d(1), equal))
     }
 
     @Test fun dias_que_faltam_contam_pelo_costume() {
@@ -162,9 +176,9 @@ class GoalPaceTest {
     @Test fun ritmo_respeita_o_peso_das_metas_por_dia() {
         // Seg e ter 250 cada (o normal), hoje nada: no ritmo, o sábado de R$ 1.000 fecha a meta.
         val w = { day: LocalDate -> GoalPlan.weight(weekend, day) }
-        assertEquals(GoalForecast.ReachOn(d(21), 250.0, 2), GoalPace.forecast(2000.0, 500.0, 0.0, week, d(18), w))
+        assertReach(d(21), 250.0, 2, GoalPace.forecast(2000.0, 500.0, 0.0, week, d(18), w))
         // Sem pesos (todos zero) divide igual em vez de travar.
-        assertEquals(GoalForecast.ReachOn(d(22), 275.0, 2), GoalPace.forecast(1800.0, 630.0, 80.0, week, d(18), { 0.0 }))
+        assertReach(d(22), 275.0, 2, GoalPace.forecast(1800.0, 630.0, 80.0, week, d(18), { 0.0 }))
     }
 
     @Test fun batida_sem_ritmo_e_periodo_ja_acabado() {
@@ -218,6 +232,13 @@ class GoalPaceTest {
         // Para bater: pagar o fixo que falta e ainda somar o que falta da meta (hoje e domingo).
         assertEquals(434.18, f.neededPerDay!!, 0.01)
         assertEquals(594.47, f.neededGrossPerDay!!, 0.01)
+        assertFalse(f.outOfReach)
+        // Faltando R$ 3.000 de fixo: só bate pagando tudo num dia — fora de alcance.
+        val far = GoalPace.forecast(
+            686.69, 385.0, 35.0, GoalPlan.weekDays(d(30)), dec(5), equal, worked,
+            fixed = decFixed.copy(leftInMonth = 3000.0, monthTarget = 5000.0), gross = 2000.0, todayGross = 400.0,
+        ) as GoalForecast.Short
+        assertTrue(far.outOfReach)
     }
 
     // --- Dias rodados e costume ---
