@@ -32,8 +32,12 @@ import kotlinx.coroutines.withContext
 object ReceiptScanner {
 
     private const val DIR = "receipt"
-    /** Lado maior da foto lida: nota inteira legível sem estourar a memória dos celulares mais simples. */
-    private const val MAX_SIDE = 3000
+    /**
+     * Lado maior da foto lida: letra pequena da nota térmica com detalhe (12 MP da câmera quase inteiros); sem
+     * memória, tenta de novo com [SMALL_SIDE].
+     */
+    private const val MAX_SIDE = 4000
+    private const val SMALL_SIDE = 2400
 
     sealed class Result {
         class Ok(val receipt: Receipt) : Result()
@@ -60,7 +64,11 @@ object ReceiptScanner {
     /** Lê a nota da foto em [uri] (câmera ou galeria). */
     suspend fun read(context: Context, uri: Uri): Result = withContext(Dispatchers.Default) {
         val (image, bitmap) = try {
-            load(context, uri)
+            try {
+                load(context, uri, MAX_SIDE)
+            } catch (e: OutOfMemoryError) {
+                load(context, uri, SMALL_SIDE)
+            }
         } catch (e: Exception) {
             return@withContext Result.Failed("Não consegui abrir a foto")
         } catch (e: OutOfMemoryError) {
@@ -77,8 +85,8 @@ object ReceiptScanner {
         }
     }
 
-    /** Android 9+: reduz a foto para [MAX_SIDE] e já vem de pé (EXIF); antes do 9 o ML Kit lê o arquivo. */
-    private fun load(context: Context, uri: Uri): Pair<InputImage, Bitmap?> {
+    /** Android 9+: reduz a foto para [maxSide] e já vem de pé (EXIF); antes do 9 o ML Kit lê o arquivo. */
+    private fun load(context: Context, uri: Uri, maxSide: Int): Pair<InputImage, Bitmap?> {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val source = ImageDecoder.createSource(context.contentResolver, uri)
             val bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
@@ -86,8 +94,8 @@ object ReceiptScanner {
                 val w = info.size.width
                 val h = info.size.height
                 val longest = maxOf(w, h)
-                if (longest > MAX_SIDE) {
-                    val scale = MAX_SIDE.toDouble() / longest
+                if (longest > maxSide) {
+                    val scale = maxSide.toDouble() / longest
                     decoder.setTargetSize((w * scale).toInt().coerceAtLeast(1), (h * scale).toInt().coerceAtLeast(1))
                 }
             }

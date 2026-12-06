@@ -37,6 +37,20 @@ enum class ReceiptCategory(val label: String) {
 /** De onde saiu o total: linha com rótulo ("Valor a pagar", "Total"…) ou, sem rótulo, o maior valor da nota. */
 enum class TotalSource { LABELED, LARGEST }
 
+/**
+ * Produto da nota. [gross] = total da linha (quantidade × unitário), [discount] = desconto do próprio item
+ * (linha "DESCONTO … R$ -0,40" logo abaixo dele) e [paid] = o que ele custou de verdade: total da linha −
+ * desconto do item − a parte dele no desconto da nota inteira (se houver). null = preço não lido.
+ */
+data class ReceiptItem(
+    val name: String,
+    /** Unidades compradas (só com 2 ou mais e unidade de contagem: UN, PC, CX…). */
+    val quantity: Int? = null,
+    val gross: Double? = null,
+    val discount: Double = 0.0,
+    val paid: Double? = null,
+)
+
 /** O que a foto da nota deu. Campo não lido = null. */
 data class Receipt(
     val total: Double? = null,
@@ -44,7 +58,7 @@ data class Receipt(
     /** Nome da loja (1ª linha do cabeçalho, sem LTDA/ME…). */
     val store: String? = null,
     /** Produtos da nota, na ordem (máx. [ReceiptReader.MAX_ITEMS]). */
-    val items: List<String> = emptyList(),
+    val items: List<ReceiptItem> = emptyList(),
     /** Combustível abastecido ("Gasolina Comum", "Etanol", "Diesel S10"). */
     val fuel: String? = null,
     val liters: Double? = null,
@@ -54,8 +68,22 @@ data class Receipt(
     val time: LocalTime? = null,
     /** A foto tinha algum texto (sem texto: foto escura, tremida ou sem nota). */
     val hasText: Boolean = false,
+    /** Desconto da nota inteira ("Desconto sobre subtotal") dividido entre os produtos pelo valor de cada um. */
+    val spreadDiscount: Double = 0.0,
 ) {
-    /** Texto da Observação: "Gasolina Comum 10,52 L · Auto Posto Primavera". */
+    /** Soma do que cada produto custou; null sem produtos ou com algum preço não lido. */
+    val itemsSum: Double?
+        get() = if (items.isNotEmpty() && items.all { it.paid != null }) ReceiptReader.round2(items.sumOf { it.paid!! }) else null
+
+    /** A soma dos produtos bate com o total da nota (os preços foram lidos certo). */
+    val itemsMatch: Boolean
+        get() {
+            val sum = itemsSum ?: return false
+            val t = total ?: return false
+            return abs(sum - t) < 0.015
+        }
+
+    /** Texto da Observação: a loja e, em cada linha, um produto com o preço pago. */
     val description: String? get() = ReceiptReader.describe(this)
 }
 
@@ -66,10 +94,10 @@ data class Receipt(
  */
 object ReceiptReader {
 
-    const val MAX_ITEMS = 10
-    const val MAX_DESCRIPTION = 80
+    const val MAX_ITEMS = 40
+    const val MAX_DESCRIPTION = 1500
     private const val MAX_STORE = 40
-    private const val MAX_ITEM = 28
+    private const val MAX_ITEM = 40
     /** Mesma linha da nota: centros a menos de metade da altura da letra. */
     private const val SAME_ROW = 0.5
     /** Inclinação considerada (foto mais torta que isso já não dá leitura boa). */
@@ -151,7 +179,8 @@ object ReceiptReader {
         val (total, source) = findTotal(text, norm)
         val store = findStore(text, norm)
         val (fuel, liters) = findFuel(text, norm)
-        val items = findItems(text, norm)
+        val found = findItems(text, norm)
+        val (items, spread) = settleItems(found.items, total, outsideDiscounts(text, norm, found.end))
         val (date, time) = findDate(text, norm)
         return Receipt(
             total = total,
@@ -160,10 +189,11 @@ object ReceiptReader {
             items = items,
             fuel = fuel,
             liters = liters,
-            category = guessCategory(norm, store, items, fuel != null),
+            category = guessCategory(norm, store, items.map { it.name }, fuel != null),
             date = date,
             time = time,
             hasText = true,
+            spreadDiscount = spread,
         )
     }
 
@@ -238,14 +268,14 @@ object ReceiptReader {
     private val ADDRESS = Regex(
         """^(?:(?:r|av|al|tv|rod|estr|pc)\.\s?|(?:rua|avenida|alameda|travessa|rodovia|estrada|praca|largo|quadra|qd|setor|bairro)\b)""",
     )
-    private val CNPJ_PART = Regex("""(?i)\bcnpj\b\s*[:.]?\s*[\d./\-\s]{14,20}""")
+    private val CNPJ_PART = Regex("""(?i)\bcnpj\b(?:\s+do\s+emitente)?\s*[:.]?\s*[\d./\-\s]{14,20}""")
     private val COMPANY_SUFFIX = Regex("""(?i)[\s,.\-]+(?:ltda|me|epp|eireli|mei|s/?a|s\.a)\.?\s*$""")
-    private val SMALL_WORDS = setOf("de", "da", "do", "das", "dos", "e")
 
     private fun findStore(text: List<String>, norm: List<String>): String? {
+        // O nome vem antes do CNPJ ou, nas NFC-e que abrem com "CNPJ do Emitente", logo depois dele.
         val cnpj = norm.indexOfFirst { "cnpj" in it }
-        val until = if (cnpj in 0..7) cnpj else minOf(text.lastIndex, 7)
-        for (i in 0..until) {
+        val order = if (cnpj in 0..7) (0..cnpj) + (cnpj + 1..minOf(cnpj + 3, text.lastIndex)) else 0..minOf(text.lastIndex, 7)
+        for (i in order) {
             val raw = text[i].replace(CNPJ_PART, " ").trim()
             val n = normalize(raw)
             if (letters(raw) < 4 || letterRatio(raw) < 0.6) continue
@@ -254,7 +284,7 @@ object ReceiptReader {
             while (COMPANY_SUFFIX.containsMatchIn(name)) name = name.replace(COMPANY_SUFFIX, "")
             name = name.trim(' ', '-', ',', '.', '*', ':')
             if (letters(name) < 3) continue
-            return shorten(titleCase(name), MAX_STORE)
+            return shorten(prettyName(name), MAX_STORE)
         }
         return null
     }
@@ -308,37 +338,147 @@ object ReceiptReader {
     private val ITEM_COLUMNS = Regex("""\b(?:qtde?|qtd|quant\w*|un|und|vl|valor|cod|codigo|item|preco)\b""")
     /** Nº do item + código + descrição, quando a nota não tem cabeçalho de colunas. */
     private val ITEM_ROW = Regex("""^#?\d{1,3}\s+\d{3,14}\s+\D""")
-    private val UNITS = setOf("un", "und", "unid", "kg", "g", "l", "lt", "lts", "ml", "pc", "pct", "cx", "x", "*", "m")
+    /** Linha que abre um produto: nº do item, código opcional e a descrição. */
+    private val ITEM_START = Regex("""^#?\d{1,4}\s+(?:\d{3,14}\s+)?[^\d\s]""")
+    /** Desconto ou acréscimo do produto de cima ("DESCONTO -4,55% R$ -0,40 8,39"). */
+    private val DISCOUNT_ROW = Regex("""\b(?:desconto|desc)\b|\bdesc\.""")
+    private val ADDITION_ROW = Regex("""\b(?:acrescimo|acresc)\b""")
+    private val UNITS = setOf("un", "und", "unid", "kg", "g", "l", "lt", "ml", "pc", "pct", "cx", "x", "*", "m", "=")
+    /** Unidades de contagem: só com elas a quantidade aparece na descrição ("6× Energético…"). */
+    private val COUNT_UNIT = Regex("""(?:^|\s|\d)(?:un|und|unid|pc|pct|cx)\b""")
+    private val MONEY_TOKEN = Regex("""^-?(?:r\$)?-?\d{1,6}(?:\.\d{3})*[.,]\d{2}$""")
+    private val NUMBER_TOKEN = Regex("""^-?\d+(?:[.,]\d+)?$""")
+    private val QTY_UNIT_TOKEN = Regex("""^\d+(?:[.,]\d+)?(?:un|und|unid|kg|g|l|lt|ml|pc|pct|cx|m)$""")
 
-    private fun findItems(text: List<String>, norm: List<String>): List<String> {
+    private class Draft(var name: String) {
+        var gross: Double? = null
+        var unit: Double? = null
+        var countUnit = false
+        var discount = 0.0
+    }
+
+    private class Found(val items: List<Draft>, val end: Int)
+
+    /** Partes de uma linha de produto: descrição (antes da quantidade) e os valores do fim. */
+    private class ItemParts(val name: String?, val gross: Double?, val unit: Double?, val countUnit: Boolean)
+
+    private fun findItems(text: List<String>, norm: List<String>): Found {
         val header = norm.indexOfFirst { ITEM_HEADER.containsMatchIn(it) && ITEM_COLUMNS.containsMatchIn(it) }
-        val rows: List<Int> = if (header >= 0) {
-            val end = (header + 1..norm.lastIndex).firstOrNull { isTotalRow(norm[it]) } ?: (norm.lastIndex + 1)
-            (header + 1 until end).filter { money(text[it]).isNotEmpty() || text[it].first().isDigit() }
-        } else {
-            norm.indices.filter { ITEM_ROW.containsMatchIn(norm[it]) }
+        val start = if (header >= 0) header + 1 else norm.indexOfFirst { ITEM_ROW.containsMatchIn(it) }
+        if (start < 0) return Found(emptyList(), norm.size)
+        val end = (start until norm.size).firstOrNull { isTotalRow(norm[it]) } ?: norm.size
+        val drafts = ArrayList<Draft>()
+        for (i in start until end) {
+            val n = norm[i]
+            val last = drafts.lastOrNull()
+            val discount = DISCOUNT_ROW.containsMatchIn(n)
+            if (discount || ADDITION_ROW.containsMatchIn(n)) {
+                if (last == null) continue
+                val gross = last.gross ?: continue
+                val v = adjustmentOf(text[i], gross)
+                last.discount += if (discount) v else -v
+                continue
+            }
+            val p = splitItem(text[i])
+            val coded = ITEM_START.containsMatchIn(n)
+            when {
+                // Descrição que continua na linha de baixo (sem nº de item), antes do preço do produto.
+                p.name != null && !coded && last != null && last.gross == null -> {
+                    last.name = last.name + " " + p.name
+                    fill(last, p)
+                }
+                p.name != null -> drafts += Draft(p.name).also { fill(it, p) }
+                // "1UN 8,79 8,79" na linha de baixo da descrição.
+                p.gross != null && last != null && last.gross == null -> fill(last, p)
+            }
         }
-        return rows.mapNotNull { itemName(text[it]) }.distinct().take(MAX_ITEMS)
+        return Found(drafts.take(MAX_ITEMS), end)
+    }
+
+    private fun fill(d: Draft, p: ItemParts) {
+        if (p.gross == null) return
+        d.gross = p.gross
+        d.unit = p.unit
+        d.countUnit = p.countUnit
+    }
+
+    /**
+     * "003 7622210575975 BISC BIS LACTA 100,8 G AO L 1UN 7,69 7,69" → descrição "BISC BIS LACTA 100,8 G AO L",
+     * unitário 7,69, total 7,69. O fim da linha (quantidade, unidade, "x", valores) é lido de trás para a frente
+     * e começa no 1º número dele — "100,8 G" no meio da descrição continua na descrição.
+     */
+    private fun splitItem(row: String): ItemParts {
+        val tokens = row.replace('|', ' ').trim().split(' ').filter { it.isNotEmpty() }.toMutableList()
+        while (tokens.size > 1 && tokens.first().trimStart('#').all(Char::isDigit)) tokens.removeAt(0)
+        var tail = tokens.size
+        while (tail > 0 && isTailToken(tokens[tail - 1])) tail--
+        while (tail < tokens.size && tokens[tail].none(Char::isDigit)) tail++
+        val tailText = tokens.subList(tail, tokens.size).joinToString(" ")
+        val values = money(tailText)
+        val name = tokens.subList(0, tail).joinToString(" ").trim(' ', '-', '.', ',', '*', ':')
+            .takeIf { letters(it) >= 3 && !STORE_SKIP.containsMatchIn(normalize(it)) }
+        return ItemParts(
+            name = name?.let { shorten(prettyName(it), MAX_ITEM) },
+            gross = values.lastOrNull(),
+            unit = if (values.size >= 2) values[values.size - 2] else null,
+            countUnit = COUNT_UNIT.containsMatchIn(normalize(tailText)),
+        )
+    }
+
+    private fun isTailToken(t: String): Boolean {
+        val n = normalize(t).trimEnd('%')
+        return MONEY_TOKEN.matches(n) || NUMBER_TOKEN.matches(n) || QTY_UNIT_TOKEN.matches(n) || n in UNITS || n == "r$"
+    }
+
+    /**
+     * Valor do desconto (ou acréscimo) da linha abaixo do produto. "DESCONTO -4,55% R$ -0,40 8,39": o par que
+     * soma o total do produto (0,40 + 8,39 = 8,79) diz qual é o desconto; sem par, o 1º valor menor que o produto.
+     */
+    private fun adjustmentOf(row: String, gross: Double): Double {
+        val values = money(row)
+        for (i in values.indices) for (j in i + 1 until values.size) {
+            if (abs(values[i] + values[j] - gross) < 0.015) return values[i]
+        }
+        return values.firstOrNull { it < gross } ?: 0.0
+    }
+
+    /** Descontos lidos depois dos produtos ("Desconto sobre subtotal -2,00", "Total de descontos: 2,80"). */
+    private fun outsideDiscounts(text: List<String>, norm: List<String>, end: Int): List<Double> =
+        (end until norm.size).filter { DISCOUNT_ROW.containsMatchIn(norm[it]) }.flatMap { money(text[it]) }
+
+    /**
+     * Preço pago de cada produto: total da linha − desconto do item. Se a soma passar do total da nota por um
+     * desconto da nota inteira (lido depois dos produtos), ele é dividido entre os produtos pelo valor de cada um.
+     */
+    private fun settleItems(drafts: List<Draft>, total: Double?, outside: List<Double>): Pair<List<ReceiptItem>, Double> {
+        val items = drafts.map { d ->
+            val gross = d.gross
+            val unit = d.unit
+            val quantity = if (d.countUnit && gross != null && unit != null && unit > 0) {
+                Math.round(gross / unit).toInt().takeIf { q -> q in 2..99 && abs(q * unit - gross) < 0.025 }
+            } else {
+                null
+            }
+            ReceiptItem(d.name, quantity, gross, round2(d.discount), gross?.let { round2(it - d.discount) })
+        }
+        if (total == null || items.isEmpty() || items.any { it.paid == null }) return items to 0.0
+        val sum = items.sumOf { it.paid!! }
+        val extra = round2(sum - total)
+        val itemDiscounts = items.sumOf { it.discount }
+        val explained = outside.any { abs(it - extra) < 0.025 || abs(it - extra - itemDiscounts) < 0.025 }
+        if (extra < 0.015 || !explained || sum <= 0) return items to 0.0
+        var left = extra
+        val spread = items.mapIndexed { i, item ->
+            val share = if (i == items.lastIndex) left else round2(extra * item.paid!! / sum)
+            left = round2(left - share)
+            item.copy(paid = round2(item.paid!! - share))
+        }
+        return spread to extra
     }
 
     private fun isTotalRow(n: String): Boolean {
         val label = labelText(n)
         return LABELS.take(7).any { it.first.containsMatchIn(label) }
-    }
-
-    /** "001 7891000 CAFE EXPRESSO 1 UN 6,50 6,50" → "Cafe Expresso". */
-    private fun itemName(row: String): String? {
-        val tokens = row.replace('|', ' ').trim().split(' ').filter { it.isNotEmpty() }.toMutableList()
-        while (tokens.isNotEmpty() && tokens.first().trimStart('#').all(Char::isDigit)) tokens.removeAt(0)
-        val name = ArrayList<String>()
-        for (t in tokens) {
-            if (t.any(Char::isDigit) || normalize(t) in UNITS) break
-            name += t
-        }
-        val joined = name.joinToString(" ").trim(' ', '-', '.', ',', '*')
-        if (letters(joined) < 3) return null
-        if (STORE_SKIP.containsMatchIn(normalize(joined))) return null
-        return shorten(titleCase(joined), MAX_ITEM)
     }
 
     // ------------------------------------------------------------------ categoria
@@ -418,22 +558,48 @@ object ReceiptReader {
 
     // ------------------------------------------------------------------ descrição
 
-    /** "Gasolina Comum 10,52 L · Auto Posto Primavera", "Cafe Expresso +2 itens · Padaria Pão Dourado". */
+    /**
+     * Observação do lançamento: a loja na 1ª linha e um produto por linha com o preço pago (com desconto):
+     * "Energético Monster 473ml: R$ 8,39", "6× Energético Monster 473 ml Tradicional: R$ 50,34". Combustível
+     * sai com os litros ("Gasolina Comum 10,52 L: R$ 61,98").
+     */
     fun describe(r: Receipt): String? {
-        val what = when {
-            r.fuel != null -> r.fuel + (r.liters?.let { " " + litersText(it) } ?: "")
-            r.items.isNotEmpty() -> r.items.first() + when (val more = r.items.size - 1) {
-                0 -> ""
-                1 -> " +1 item"
-                else -> " +$more itens"
-            }
-            else -> null
+        val lines = ArrayList<String>()
+        r.store?.let { lines += it }
+        if (r.items.isNotEmpty()) {
+            r.items.forEach { lines += itemLine(it, r) }
+        } else if (r.fuel != null) {
+            lines += fuelName(r) + (r.total?.let { ": R$ " + brl(it) } ?: "")
         }
-        val store = r.store?.takeIf { s -> what == null || !normalize(what).contains(normalize(s)) }
-        val parts = listOfNotNull(what, store)
-        if (parts.isEmpty()) return null
-        return shorten(parts.joinToString(" · "), MAX_DESCRIPTION)
+        if (lines.isEmpty()) return null
+        val out = StringBuilder()
+        for (line in lines) {
+            if (out.length + line.length + 1 > MAX_DESCRIPTION) {
+                out.append("\n…")
+                break
+            }
+            if (out.isNotEmpty()) out.append('\n')
+            out.append(line)
+        }
+        return out.toString()
     }
+
+    private fun itemLine(item: ReceiptItem, r: Receipt): String {
+        val name = if (r.fuel != null && FUEL.containsMatchIn(normalize(item.name))) fuelName(r) else item.name
+        val qty = item.quantity?.let { "$it× " } ?: ""
+        return qty + name + (item.paid?.let { ": R$ " + brl(it) } ?: "")
+    }
+
+    private fun fuelName(r: Receipt): String = r.fuel + (r.liters?.let { " " + litersText(it) } ?: "")
+
+    /** 1234.5 → "1.234,50". */
+    fun brl(value: Double): String {
+        val cents = Math.round(abs(value) * 100)
+        val reais = (cents / 100).toString().reversed().chunked(3).joinToString(".").reversed()
+        return (if (value < 0) "-" else "") + reais + "," + (cents % 100).toString().padStart(2, '0')
+    }
+
+    fun round2(v: Double): Double = Math.round(v * 100) / 100.0
 
     /** 10.523 → "10,52 L". */
     fun litersText(liters: Double): String = String.format(Locale.ROOT, "%.2f", liters).replace('.', ',') + " L"
@@ -454,10 +620,108 @@ object ReceiptReader {
         return if (chars == 0) 0.0 else letters(s).toDouble() / chars
     }
 
-    private fun titleCase(s: String): String =
-        s.lowercase(Locale.ROOT).split(' ').filter { it.isNotEmpty() }.mapIndexed { i, w ->
-            if (i > 0 && w in SMALL_WORDS) w else w.replaceFirstChar { it.titlecase(Locale.ROOT) }
-        }.joinToString(" ")
+    // ------------------------------------------------------------------ letras trocadas pelo OCR
+
+    /**
+     * Palavras comuns em nota de quem dirige (bebida, lanche, posto, oficina) e marcas, com acento. Na fonte em
+     * negrito das impressoras térmicas o "M" sai parecido com "N" ("NONSTER", "INPORTADORA"): a palavra lida
+     * que fica a **uma letra parecida** de uma destas vira ela ([fixWord]).
+     */
+    private val VOCABULARY: Map<String, String> = listOf(
+        // bebidas e lanches
+        "Energético", "Água", "Mineral", "Refrigerante", "Cerveja", "Suco", "Néctar", "Isotônico", "Bebida", "Leite",
+        "Café", "Expresso", "Cappuccino", "Chá", "Mate", "Achocolatado", "Chocolate", "Biscoito", "Bolacha", "Wafer",
+        "Recheado", "Salgadinho", "Salgado", "Amendoim", "Chiclete", "Bala", "Pastilha", "Sanduíche", "Lanche",
+        "Hambúrguer", "Pão", "Queijo", "Presunto", "Pizza", "Pastel", "Coxinha", "Esfiha", "Batata", "Sorvete",
+        "Picolé", "Açaí", "Açúcar", "Integral", "Natural", "Tradicional", "Original", "Zero", "Diet", "Light",
+        "Lata", "Garrafa", "Garrafão", "Copo", "Pacote", "Caixa", "Unidade", "Sabor", "Branco", "Preto", "Morango",
+        "Laranja", "Limão", "Maracujá", "Abacaxi", "Manga", "Pêssego", "Melancia", "Uva", "Coco", "Baunilha",
+        "Menta", "Hortelã", "Tônica", "Mista", "Frutas", "Vermelhas", "Guaraná", "Gás", "Gelo", "Limonada",
+        // marcas
+        "Monster", "Pipeline", "Punch", "Mango", "Ultra", "Juice", "Reign", "Burn", "Fusion", "Baly", "Redbull",
+        "Lacta", "Nestlé", "Garoto", "Xtra", "Coca", "Cola", "Pepsi", "Fanta", "Sprite", "Schweppes", "Antarctica",
+        "Heineken", "Brahma", "Skol", "Budweiser", "Stella", "Amstel", "Gatorade", "Powerade", "Doritos", "Ruffles",
+        "Cheetos", "Elma", "Chips", "Trident", "Halls", "Mentos", "Oreo", "Trakinas", "Passatempo", "Negresco",
+        "Toddy", "Toddynho", "Nescau", "Kitkat", "Snickers", "Twix", "Prestígio", "Serenata", "Talento", "Baton",
+        "Sonho", "Valsa", "Ouro", "Charge",
+        // posto, carro, lojas
+        "Gasolina", "Etanol", "Álcool", "Diesel", "Comum", "Aditivada", "Podium", "Óleo", "Filtro", "Lubrificante",
+        "Pneu", "Lavagem", "Ducha", "Aspiração", "Higienização", "Importadora", "Exportadora", "Cereais",
+        "Comércio", "Combustíveis", "Posto", "Mercado", "Supermercado", "Atacado", "Padaria", "Lanchonete",
+        "Conveniência", "Farmácia", "Drogaria", "Restaurante", "Distribuidora", "Alimentos", "Bebidas",
+    ).associateBy { normalize(it) }
+
+    /** Abreviações de produto nas notas. */
+    private val ABBREVIATIONS = mapOf(
+        "bisc" to "Biscoito", "refrig" to "Refrigerante", "refri" to "Refrigerante", "energ" to "Energético",
+        "choc" to "Chocolate", "achoc" to "Achocolatado", "cerv" to "Cerveja", "salg" to "Salgadinho",
+        "trad" to "Tradicional", "c/" to "com", "s/" to "sem",
+    )
+
+    /** Pares de letras que o OCR troca na nota térmica (lida → certa). */
+    private val CONFUSABLE = setOf("nm", "mn", "il", "li", "ce", "ec", "uv", "vu", "hn", "nh", "oa", "ao", "ft", "tf")
+
+    /** Português não tem "n" antes de "p" ou "b": é "m" lido errado ("INPORTADORA" → "IMPORTADORA"). */
+    private val N_BEFORE_PB = Regex("""(?<=[aeiou])n(?=[pb])""")
+    private val NUMBER_UNIT = Regex("""^(\d+(?:[.,]\d+)?)([a-z]+)$""")
+    private val SMALL_IN_NAME = setOf("de", "da", "do", "das", "dos", "e", "com", "sem", "ao", "a", "o")
+
+    /**
+     * Descrição da nota como gente escreve: "ENERGETICO NONSTER 473ML PIPELIN PU LT" →
+     * "Energético Monster 473ml Pipelin Pu Lt", "BISC BIS LACTA 100,8 G" → "Biscoito Bis Lacta 100,8 g".
+     */
+    fun prettyName(raw: String): String {
+        val tokens = raw.trim().split(Regex("""\s+""")).filter { it.isNotEmpty() }
+        val out = ArrayList<String>()
+        var afterNumber = false
+        tokens.forEachIndexed { i, t ->
+            val word = when {
+                t.any(Char::isDigit) -> {
+                    val n = normalize(t)
+                    NUMBER_UNIT.matchEntire(n)?.takeIf { it.groupValues[2] in UNITS }
+                        ?.let { it.groupValues[1] + it.groupValues[2] } ?: t.uppercase(Locale.ROOT)
+                }
+                afterNumber && normalize(t) in UNITS -> normalize(t)
+                else -> t.split('-').joinToString("-") { part -> fixWord(part, first = i == 0) }
+            }
+            afterNumber = t.any(Char::isDigit) && NUMBER_TOKEN.matches(normalize(t))
+            out += word
+        }
+        return out.joinToString(" ")
+    }
+
+    /** Uma palavra: abreviação, palavra conhecida (com acento) ou a correção de uma letra trocada. */
+    fun fixWord(word: String, first: Boolean = false): String {
+        if (word.isEmpty()) return word
+        val n = normalize(word)
+        if (!first && n in SMALL_IN_NAME) return n
+        ABBREVIATIONS[n]?.let { return it }
+        VOCABULARY[n]?.let { return it }
+        val fixed = n.replace(N_BEFORE_PB, "m")
+        VOCABULARY[fixed]?.let { return it }
+        similar(fixed)?.let { return it }
+        val base = if (fixed != n) fixed else word.lowercase(Locale.ROOT)
+        return base.replaceFirstChar { it.titlecase(Locale.ROOT) }
+    }
+
+    /** Palavra conhecida a uma letra parecida (ou "rn" lido no lugar de "m"); só se for uma só. */
+    private fun similar(n: String): String? {
+        if (n.length < 5 || n.any { !it.isLetter() }) return null
+        val hits = VOCABULARY.keys.filter { k ->
+            (k.length == n.length && oneConfusable(n, k)) || (k.length == n.length - 1 && n.replace("rn", "m") == k)
+        }
+        return hits.singleOrNull()?.let { VOCABULARY[it] }
+    }
+
+    private fun oneConfusable(read: String, known: String): Boolean {
+        var diff = -1
+        for (i in read.indices) {
+            if (read[i] == known[i]) continue
+            if (diff >= 0) return false
+            diff = i
+        }
+        return diff >= 0 && "${read[diff]}${known[diff]}" in CONFUSABLE
+    }
 
     /** Corta em [max] caracteres sem quebrar palavra. */
     private fun shorten(s: String, max: Int): String {

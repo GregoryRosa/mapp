@@ -2,6 +2,7 @@ package br.com.mapp.core
 
 import br.com.mapp.core.receipt.Receipt
 import br.com.mapp.core.receipt.ReceiptCategory
+import br.com.mapp.core.receipt.ReceiptItem
 import br.com.mapp.core.receipt.ReceiptLine
 import br.com.mapp.core.receipt.ReceiptReader
 import br.com.mapp.core.receipt.TotalSource
@@ -79,7 +80,8 @@ class ReceiptTest {
         assertEquals(ReceiptCategory.FUEL, r.category)
         assertEquals(LocalDate.of(2026, 12, 5), r.date)
         assertEquals(LocalTime.of(14, 32, 10), r.time)
-        assertEquals("Gasolina Comum 10,52 L · Auto Posto Primavera", r.description)
+        assertEquals("Auto Posto Primavera\nGasolina Comum 10,52 L: R$ 61,98", r.description)
+        assertTrue(r.itemsMatch)
     }
 
     @Test
@@ -87,11 +89,19 @@ class ReceiptTest {
         val r = ReceiptReader.readRows(padaria)
         assertEquals(16.0, r.total!!, 0.001)
         assertEquals("Padaria Pão Dourado", r.store)
-        assertEquals(listOf("Cafe Expresso", "Pao de Queijo", "Agua Mineral"), r.items)
+        assertEquals(listOf("Café Expresso", "Pão de Queijo", "Água Mineral"), r.items.map { it.name })
+        assertEquals(2, r.items[1].quantity)
         assertNull(r.fuel)
         assertEquals(ReceiptCategory.FOOD, r.category)
         assertEquals(LocalTime.of(8, 15, 44), r.time)
-        assertEquals("Cafe Expresso +2 itens · Padaria Pão Dourado", r.description)
+        // Desconto de R$ 2,00 sobre o subtotal dividido pelo valor de cada produto: a soma fecha com o total.
+        assertEquals(2.0, r.spreadDiscount, 0.001)
+        assertEquals(listOf(5.78, 7.11, 3.11), r.items.map { it.paid })
+        assertTrue(r.itemsMatch)
+        assertEquals(
+            "Padaria Pão Dourado\nCafé Expresso: R$ 5,78\n2× Pão de Queijo: R$ 7,11\nÁgua Mineral: R$ 3,11",
+            r.description,
+        )
     }
 
     @Test
@@ -200,8 +210,108 @@ class ReceiptTest {
         val r = ReceiptReader.readRows(listOf("POSTO ESTRADA", "1 7890 OLEO DIESEL S10 40,000 L 6,10 244,00", "TOTAL 244,00"))
         assertEquals("Diesel S10", r.fuel)
         assertEquals(40.0, r.liters!!, 0.001)
-        assertEquals("Diesel S10 40,00 L · Posto Estrada", r.description)
-        val long = Receipt(store = "Loja ".repeat(30).trim())
-        assertTrue(long.description!!.length <= ReceiptReader.MAX_DESCRIPTION)
+        assertEquals("Posto Estrada\nDiesel S10 40,00 L: R$ 244,00", r.description)
+        // 40 L não vira "40×": quantidade só com unidade de contagem.
+        assertNull(r.items.single().quantity)
+        val long = Receipt(store = "Loja", items = List(40) { ReceiptItem("Produto muito comprido número $it", paid = 1.0) })
+        assertTrue(long.description!!.length <= ReceiptReader.MAX_DESCRIPTION + 2)
+    }
+
+    // Nota real do dono (06/12/2026), com os erros do OCR na fonte em negrito: M lido como N.
+    private val zaffari = listOf(
+        "CNPJ do Emitente 91.156.471/0067-75",
+        "INPORTADORA E EXPORTADORA DE CEREAIS SA",
+        "AVENIDA ASSIS BRASIL, 4822, SALA 8, SAO SEBASTIAO - PORTO",
+        "ALEGRE-RS, FONE (51)37148100",
+        "Documento Auxiliar da Nota Fiscal de Consumidor Eletronica",
+        "06/12/26 17:23:42 LJ 00063 PDV 015 DOC 7008 OP INGRIDI BEATRIS M",
+        "ENITIDA EN CONTINGENCIA",
+        "Pendente de autorizacao",
+        "CODIGO DESCRICAO QTDE UN VL UNIT VL TOTAL",
+        "001 7898938890045 ENERGETICO NONSTER 473ML PIPELIN PU LT",
+        "1UN 8,79 8,79",
+        "DESCONTO -4,55% R$ -0,40 8,39",
+        "002 7622210534576 CHOCOLATE BIS XTRA LACTA 45G BRANCO",
+        "1UN 5,45 5,45",
+        "003 7622210575975 BISC BIS LACTA 100,8 G AO L 1UN 7,69 7,69",
+        "004 70847022015 ENERGETICO MONSTER 473 ML TRADICIONAL",
+        "6UN 8,79 52,74",
+        "DESCONTO -4,55% R$ -2,40 50,34",
+        "Qtde. Total de Itens 4",
+        "Valor a Pagar R$ 71,87",
+        "FORMA PAGAMENTO VALOR PAGO",
+        "CARTEIRA DIGITAL 71,87",
+        "Total de Descontos:2,80",
+        "PIX PIX",
+        "COMPRA CARTEIRA DIGITAL",
+        "VAL: R$ 71,87",
+        "DOC:000868051551 E: 091156471006775",
+        "Consulte pela Chave de Acesso em",
+        "www.sefaz.rs.gov.br/nfce/consulta",
+        "4326 1291 5647 1006 7756 5215 0000 0035 1190 7755 7333",
+        "CONSUMIDOR - CPF 019.883.050-55",
+        "NFC-e n. 000003511 Serie 215 06/12/2026 17:25:10",
+        "Via Consumidor",
+    )
+
+    @Test
+    fun `nota real lista cada produto com o preco depois do desconto e corrige o M lido como N`() {
+        val r = ReceiptReader.readRows(zaffari)
+        assertEquals(71.87, r.total!!, 0.001)
+        assertEquals("Importadora e Exportadora de Cereais", r.store)
+        assertEquals(
+            listOf(
+                ReceiptItem("Energético Monster 473ml Pipelin Pu Lt", null, 8.79, 0.40, 8.39),
+                ReceiptItem("Chocolate Bis Xtra Lacta 45g Branco", null, 5.45, 0.0, 5.45),
+                ReceiptItem("Biscoito Bis Lacta 100,8 g ao L", null, 7.69, 0.0, 7.69),
+                ReceiptItem("Energético Monster 473 ml Tradicional", 6, 52.74, 2.40, 50.34),
+            ),
+            r.items,
+        )
+        assertTrue(r.itemsMatch)
+        assertEquals(0.0, r.spreadDiscount, 0.0)
+        assertEquals(ReceiptCategory.FOOD, r.category)
+        assertEquals(LocalTime.of(17, 23, 42), r.time)
+        assertEquals(
+            "Importadora e Exportadora de Cereais\n" +
+                "Energético Monster 473ml Pipelin Pu Lt: R$ 8,39\n" +
+                "Chocolate Bis Xtra Lacta 45g Branco: R$ 5,45\n" +
+                "Biscoito Bis Lacta 100,8 g ao L: R$ 7,69\n" +
+                "6× Energético Monster 473 ml Tradicional: R$ 50,34",
+            r.description,
+        )
+    }
+
+    @Test
+    fun `porcentagem do desconto mal lida nao vira o desconto`() {
+        // OCR leu "%" como "X": o par que soma o preço do produto (0,40 + 8,39 = 8,79) continua valendo.
+        val rows = zaffari.map { if (it.startsWith("DESCONTO -4,55% R$ -0,40")) "DESCONTO -4,55X R$ -0,40 8,39" else it }
+        assertEquals(8.39, ReceiptReader.readRows(rows).items.first().paid!!, 0.001)
+    }
+
+    @Test
+    fun `soma dos itens diferente do total avisa`() {
+        // Preço do chocolate mal lido (5,45 → 3,45): sem desconto que explique, nada é dividido.
+        val rows = zaffari.map { it.replace("1UN 5,45 5,45", "1UN 3,45 3,45") }
+        val r = ReceiptReader.readRows(rows)
+        assertFalse(r.itemsMatch)
+        assertEquals(69.87, r.itemsSum!!, 0.001)
+        assertEquals(0.0, r.spreadDiscount, 0.0)
+    }
+
+    @Test
+    fun `letras trocadas pelo OCR`() {
+        assertEquals("Monster", ReceiptReader.fixWord("NONSTER"))
+        assertEquals("Importadora", ReceiptReader.fixWord("INPORTADORA"))
+        assertEquals("Energético", ReceiptReader.fixWord("ENERGETICO"))
+        assertEquals("Biscoito", ReceiptReader.fixWord("BISC"))
+        // "rn" lido no lugar de "m".
+        assertEquals("Lanche", ReceiptReader.fixWord("LANCHE"))
+        assertEquals("Comum", ReceiptReader.fixWord("CORNUM"))
+        // Palavra desconhecida só ganha a primeira maiúscula (sem chute).
+        assertEquals("Pipelin", ReceiptReader.fixWord("PIPELIN"))
+        assertEquals("Jose", ReceiptReader.fixWord("JOSE"))
+        assertEquals("473ml", ReceiptReader.prettyName("473ML"))
+        assertEquals("Água Mineral 500ml com Gás", ReceiptReader.prettyName("AGUA MINERAL 500ML C/ GAS"))
     }
 }

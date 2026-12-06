@@ -826,8 +826,8 @@ private fun EntryRow(entry: FinanceEntry, onClick: () -> Unit, onDelete: () -> U
     val details = buildList {
         add(Format.dayTime(entry.atMillis))
         entry.km?.let { add(Format.km(it)) }
-        entry.note?.takeIf { it.isNotBlank() }?.let { add(it) }
     }.joinToString(" · ")
+    val note = entry.note?.takeIf { it.isNotBlank() }
     ListItem(
         modifier = Modifier.clickable(onClick = onClick),
         headlineContent = {
@@ -840,7 +840,13 @@ private fun EntryRow(entry: FinanceEntry, onClick: () -> Unit, onDelete: () -> U
                 },
             )
         },
-        supportingContent = { Text(details) },
+        supportingContent = {
+            Column {
+                Text(details)
+                // Nota com vários produtos: até 6 linhas aqui; o lançamento aberto mostra tudo.
+                note?.let { Text(it, maxLines = 6, overflow = TextOverflow.Ellipsis) }
+            }
+        },
         trailingContent = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -899,7 +905,8 @@ private fun EntryDialog(initial: FinanceEntry?, onDismiss: () -> Unit, onSave: (
                     r.category?.let { c -> if (c.label in EXPENSE_CATEGORIES) expenseCategory = c.label }
                     receiptAt = ReceiptReader.whenOf(r, System.currentTimeMillis(), ZoneId.systemDefault())
                     useReceiptDate = true
-                    scanOk = r.total != null && r.totalSource == TotalSource.LABELED
+                    scanOk = r.total != null && r.totalSource == TotalSource.LABELED &&
+                        (r.items.isEmpty() || r.itemsSum == null || r.itemsMatch)
                     scanMessage = receiptMessage(r)
                 }
             }
@@ -979,11 +986,13 @@ private fun EntryDialog(initial: FinanceEntry?, onDismiss: () -> Unit, onSave: (
                 if (kind == EntryKind.INCOME) {
                     NumberField("Km rodados (opcional)", km, { km = it }, suffix = "km")
                 }
+                // Várias linhas: a foto da nota põe um produto por linha com o preço pago.
                 OutlinedTextField(
                     value = note,
                     onValueChange = { note = it },
                     label = { Text("Observação (opcional)") },
-                    singleLine = true,
+                    maxLines = 10,
+                    textStyle = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 val at = receiptAt
@@ -1051,13 +1060,22 @@ private fun ReceiptButtons(reading: Boolean, onCamera: () -> Unit, onGallery: ()
 /** O que a foto deu, para conferir antes de salvar. */
 private fun receiptMessage(r: Receipt): String {
     val total = r.total
+    val n = r.items.size
+    val items = if (n == 1) "1 item" else "$n itens"
+    val sum = r.itemsSum
     return when {
         !r.hasText -> "⚠️ Não achei texto na foto. Fotografe a nota inteira, reta e com luz, ou digite o valor."
         total == null -> "⚠️ Li a nota, mas não achei o valor. Digite o valor" +
             (if (r.description != null) " (a observação já foi preenchida)." else ".")
         r.totalSource == TotalSource.LARGEST ->
             "⚠️ Não achei a linha do total: usei o maior valor da nota (${Format.brl(total)}). Confira antes de salvar."
-        else -> "✓ Nota lida: ${Format.brl(total)}" + (r.description?.let { " · $it" } ?: "") + ". Confira antes de salvar."
+        n == 0 -> "✓ Nota lida: ${Format.brl(total)}. Confira antes de salvar."
+        sum == null -> "✓ Nota lida: ${Format.brl(total)} · $items, mas alguns sem preço. Confira a observação."
+        !r.itemsMatch -> "⚠️ Nota lida: ${Format.brl(total)}, mas a soma dos $items deu ${Format.brl(sum)}. " +
+            "Algum preço foi lido errado: confira a observação com a nota."
+        r.spreadDiscount > 0 -> "✓ Nota lida: ${Format.brl(total)} · $items. O desconto de " +
+            "${Format.brl(r.spreadDiscount)} na nota inteira foi dividido entre eles. Confira antes de salvar."
+        else -> "✓ Nota lida: ${Format.brl(total)} · $items, a soma confere com o total. Confira antes de salvar."
     }
 }
 
