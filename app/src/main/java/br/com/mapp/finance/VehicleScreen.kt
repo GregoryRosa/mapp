@@ -709,14 +709,17 @@ internal fun fixedPlanText(p: FixedToday, total: Double): String {
             "${Format.brl(50.0 * p.share)}. Faturando menos que o previsto a % sobe, faturando mais ela desce; no fim do " +
             "mês a soma dá ${Format.brl(p.monthTotal)}."
     }
-    // Meta do dia batida: o lucro das corridas seguintes pagou parte dos fixos (GoalAdvance).
+    // Meta da semana batida (até 05/12/2026, a do dia): o lucro das corridas seguintes adiantou parte dos fixos
+    // (GoalAdvance).
+    val rule = " Isso acontece depois de bater a meta da semana."
     val extra = when {
         p.extraMonth < 0.005 -> ""
         p.extraToday < 0.005 ->
-            " Lucro acima da meta já abateu ${Format.brl(p.extraBefore)} dos custos fixos deste mês (está no já pago)."
+            " O lucro acima da meta já adiantou ${Format.brl(p.extraBefore)} dos custos fixos deste mês (conta como já pago)." +
+                rule
         else ->
-            " Lucro acima da meta abateu ${Format.brl(p.extraMonth)} dos custos fixos deste mês; os " +
-                "${Format.brl(p.extraToday)} de hoje baixam a % a partir de amanhã."
+            " O lucro acima da meta adiantou ${Format.brl(p.extraMonth)} dos custos fixos deste mês; os " +
+                "${Format.brl(p.extraToday)} de hoje baixam a % a partir de amanhã." + rule
     }
     return start + left + extra
 }
