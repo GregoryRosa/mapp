@@ -3,6 +3,7 @@ package br.com.mapp.core
 import br.com.mapp.core.goal.GoalForecast
 import br.com.mapp.core.goal.GoalPace
 import br.com.mapp.core.goal.GoalPlan
+import br.com.mapp.core.goal.PaceFixed
 import br.com.mapp.core.goal.WorkDays
 import br.com.mapp.core.goal.WorkHabit
 import br.com.mapp.core.model.Platform
@@ -174,6 +175,49 @@ class GoalPaceTest {
         assertEquals(1000.0, f.projected, eps)
         assertEquals(0, f.daysLeft)
         assertNull(f.neededPerDay)
+    }
+
+    // --- Custos fixos: o lucro acima da meta que abateu o fixo não puxa o ritmo para baixo ---
+
+    private fun dec(day: Int) = LocalDate.of(2026, 12, day)
+    private val december = GoalPlan.daysOf(YearMonth.of(2026, 12))
+    private val decFixed = PaceFixed(
+        paid = 1300.0, paidToday = 325.0, leftInMonth = 700.0, monthTarget = 2000.0, dayGoal = { 3000.0 / 31 },
+    )
+
+    @Test fun ritmo_antes_dos_fixos_com_meta_que_abate_o_fixo() {
+        // Dezembro: rodou dias 1, 2, 4 e hoje (5), R$ 400 de bruto e R$ 360 antes dos fixos por dia; R$ 1.300
+        // do fixo de R$ 2.000 já pago (o lucro acima da meta do dia foi para ele): sobraram R$ 140 de lucro.
+        val worked = { day: LocalDate -> day in setOf(dec(1), dec(2), dec(4)) }
+        val f = GoalPace.forecast(
+            3000.0, 140.0, 35.0, december, dec(5), equal, worked,
+            fixed = decFixed, gross = 1600.0, todayGross = 400.0,
+        ) as GoalForecast.ReachOn
+        // Lucro por dia rodado: R$ 360 − R$ 2.000 ÷ 30 dias rodados no mês; o fixo acaba no dia 8.
+        assertEquals(dec(15), f.date)
+        assertEquals(4, f.workedDays)
+        assertEquals(400.0, f.grossPerDay!!, eps)
+        assertEquals(2000.0 / 30, f.fixedPerDay, eps)
+        assertEquals(360.0 - 2000.0 / 30, f.perDay, eps)
+        // Sem os fixos (como era): R$ 35 por dia rodado e "não bate".
+        val old = GoalPace.forecast(3000.0, 140.0, 35.0, december, dec(5), equal, worked) as GoalForecast.Short
+        assertEquals(35.0, old.perDay, eps)
+    }
+
+    @Test fun semana_paga_o_fixo_que_falta_antes_de_somar_acima_da_meta() {
+        // Semana seg 30/11 a dom 06/12, hoje sábado 05/12: no domingo o lucro acima da meta do dia (R$ 96,77)
+        // vai para os R$ 700 que faltam do fixo do mês.
+        val worked = { day: LocalDate -> day in setOf(d(30), dec(1), dec(2), dec(4)) }
+        val f = GoalPace.forecast(
+            686.69, 385.0, 35.0, GoalPlan.weekDays(d(30)), dec(5), equal, worked,
+            fixed = decFixed, gross = 2000.0, todayGross = 400.0,
+        ) as GoalForecast.Short
+        assertEquals(385.0 + 3000.0 / 31, f.projected, 0.01)
+        assertEquals(2, f.daysLeft)
+        assertEquals(400.0, f.grossPerDay!!, eps)
+        // Para bater: pagar o fixo que falta e ainda somar o que falta da meta (hoje e domingo).
+        assertEquals(434.18, f.neededPerDay!!, 0.01)
+        assertEquals(594.47, f.neededGrossPerDay!!, 0.01)
     }
 
     // --- Dias rodados e costume ---
