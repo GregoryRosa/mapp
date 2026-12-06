@@ -21,6 +21,8 @@ import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
 import br.com.mapp.Gate
 import br.com.mapp.MappApp
+import br.com.mapp.core.bubble.BubbleHide
+import br.com.mapp.core.bus.AppScreen
 import br.com.mapp.core.bus.OfferBus
 import br.com.mapp.core.card.CardFilters
 import br.com.mapp.core.card.CardValues
@@ -279,6 +281,13 @@ class OverlayService : LifecycleService() {
         // Ícone flutuante "M" com o menu circular (e cartão): recriados quando o leitor liga/desliga.
         lifecycleScope.launch { OfferAccessibilityService.windowContext.collect { useHost(it) } }
         lifecycleScope.launch { ReaderStatus.state.collect { bubble?.updateReader(it) } }
+        // MApp aberto na frente: o "M" some com zoom; saiu do app (minimizou, Uber na frente), volta com zoom.
+        lifecycleScope.launch {
+            AppScreen.open.collectLatest { open ->
+                delay(BubbleHide.delayMs(open))
+                bubble?.setAppOpen(open)
+            }
+        }
         // Leitor sem conexão (ícone cinza com "!"): o aviso diz o motivo sozinho, sem precisar tocar no "M".
         // A espera evita avisar à toa quando o Android reconecta o leitor logo em seguida (ex.: ao atualizar).
         lifecycleScope.launch {
@@ -1566,6 +1575,8 @@ class OverlayService : LifecycleService() {
             return
         }
         bubble = QuickBubbleView(next, bubbleActions, lifecycleScope).also {
+            // Copiloto ligado pela tela do MApp: o "M" nasce escondido e aparece quando o app sai da frente.
+            it.setAppOpen(AppScreen.open.value, animate = false)
             it.show()
             it.updateReader(ReaderStatus.state.value)
         }

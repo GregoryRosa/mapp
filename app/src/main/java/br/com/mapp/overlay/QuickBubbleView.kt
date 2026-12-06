@@ -21,6 +21,8 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.animation.AccelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -29,6 +31,7 @@ import android.widget.TextView
 import br.com.mapp.core.accept.RateTone
 import br.com.mapp.core.accept.RideRate
 import br.com.mapp.core.accept.RideRates
+import br.com.mapp.core.bubble.BubbleHide
 import br.com.mapp.core.bubble.BubbleInfo
 import br.com.mapp.core.bubble.BubbleLines
 import br.com.mapp.core.bubble.BubbleSize
@@ -109,6 +112,8 @@ class QuickBubbleView(
 
     private var bubbleAttached = false
     private var panelAttached = false
+    /** MApp aberto na frente: o "M" e os números em volta ficam escondidos ([setAppOpen]). */
+    private var hiddenForApp = false
     private var reader: ReaderStatus.Snapshot = ReaderStatus.Snapshot()
     private var shift: Shift? = null
 
@@ -724,6 +729,61 @@ class QuickBubbleView(
         bindDay()
     }
 
+    /**
+     * MApp aberto na frente (pedido do dono, 06/12/2026, como o ícone da Uber): o "M" e os números em volta
+     * somem com zoom para dentro e o ícone para de receber toques (menu, painel e Atividades fecham); ao sair
+     * do app voltam com zoom para fora, passando um pouco do tamanho. [animate] = false aplica na hora (ícone
+     * criado com o app já aberto). O tempo de cada parte está em [BubbleHide].
+     */
+    fun setAppOpen(open: Boolean, animate: Boolean = true) {
+        if (hiddenForApp == open) return
+        hiddenForApp = open
+        val views = listOf<View>(bubble, labelsRoot)
+        views.forEach { it.animate().cancel() }
+        setTouchable(!open)
+        val run = animate && bubbleAttached
+        if (open) {
+            closeRadial()
+            closePanel()
+            closeActivities()
+            bubbleHold.cancel()
+            if (!run) {
+                views.forEach { it.scaleX = 0f; it.scaleY = 0f; it.alpha = 0f }
+                bubble.visibility = View.INVISIBLE
+                return
+            }
+            views.forEach { v ->
+                v.animate().scaleX(0f).scaleY(0f).alpha(0f)
+                    .setStartDelay(0L).setDuration(BubbleHide.HIDE_MS).setInterpolator(AccelerateInterpolator())
+                    .apply { if (v === bubble) withEndAction { if (hiddenForApp) bubble.visibility = View.INVISIBLE } }
+                    .start()
+            }
+        } else {
+            bubble.visibility = View.VISIBLE
+            if (!run) {
+                views.forEach { it.scaleX = 1f; it.scaleY = 1f; it.alpha = 1f }
+                return
+            }
+            views.forEach { v ->
+                v.animate().scaleX(1f).scaleY(1f).alpha(1f)
+                    .setStartDelay(if (v === bubble) 0L else BubbleHide.LABELS_DELAY_MS)
+                    .setDuration(BubbleHide.SHOW_MS)
+                    .setInterpolator(OvershootInterpolator(BubbleHide.OVERSHOOT))
+                    .start()
+            }
+        }
+    }
+
+    /** Escondido com o app aberto, a janela do "M" deixa o toque passar para a tela do MApp embaixo dela. */
+    private fun setTouchable(touchable: Boolean) {
+        val flag = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        val flags = if (touchable) bubbleParams.flags and flag.inv() else bubbleParams.flags or flag
+        if (flags == bubbleParams.flags) return
+        bubbleParams.flags = flags
+        if (!bubbleAttached) return
+        try { windowManager.updateViewLayout(bubble, bubbleParams) } catch (e: Exception) { Log.w(TAG, "Falha ao trocar o toque do ícone", e) }
+    }
+
     /** Números e meta do dia; null = esconde os textos e o anel da meta. */
     fun updateDay(info: DayInfo?) {
         day = info
@@ -766,7 +826,7 @@ class QuickBubbleView(
      * ajustes ([BubbleStyle.sparkLevel]; desligado não faz nada). O som é tocado por quem chama.
      */
     fun celebrateRideStart() {
-        if (!bubbleAttached) return
+        if (!bubbleAttached || hiddenForApp) return
         sparks.burst(style, bubbleParams.x + sizePx / 2, bubbleParams.y + sizePx / 2, sizePx)
     }
 
@@ -2057,7 +2117,14 @@ private class LogoBubble(context: Context, private val ringBg: Int) : View(conte
         invalidate()
     }
 
-    private fun animating(): Boolean = (reached || fixedReached || riding) && isAttachedToWindow
+    /** Escondido (MApp aberto na frente) não redesenha: o giro e a seta voltam quando o "M" reaparece. */
+    private fun animating(): Boolean = (reached || fixedReached || riding) && isAttachedToWindow && isShown
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        removeCallbacks(tick)
+        if (animating()) post(tick)
+    }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()

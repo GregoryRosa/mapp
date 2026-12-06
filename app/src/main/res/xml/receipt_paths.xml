@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Foto da nota fiscal (finance/ReceiptScanner): a câmera grava aqui, no cache do app, e a foto é apagada
+     logo depois da leitura. Só esta pasta fica visível para o app da câmera. -->
+<paths>
+    <cache-path name="receipt" path="receipt/" />
+</paths>

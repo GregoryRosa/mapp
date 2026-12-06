@@ -28,6 +28,7 @@ import br.com.mapp.Gate
 import br.com.mapp.billing.EntitlementStore
 import br.com.mapp.billing.PlayBilling
 import br.com.mapp.core.billing.AccessRules
+import br.com.mapp.core.bus.AppScreen
 import br.com.mapp.core.support.ScreenNames
 import br.com.mapp.core.trip.TripCapture
 import br.com.mapp.finance.FinanceScreen
@@ -72,6 +73,17 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // Pega assinatura comprada, cancelada ou reativada fora do app.
         PlayBilling.refresh()
+    }
+
+    // Tela do MApp na frente: o "M" flutuante some com zoom e volta quando o app sai da tela (core/bus/AppScreen).
+    override fun onStart() {
+        super.onStart()
+        AppScreen.started()
+    }
+
+    override fun onStop() {
+        AppScreen.stopped()
+        super.onStop()
     }
 }
 
