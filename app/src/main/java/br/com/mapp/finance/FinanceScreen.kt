@@ -283,6 +283,16 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
         0.0
     }
     val monthFixedTotal = if (costCfg.hasFixed) costCfg.fixedMonthTotal else 0.0
+    // Gastos lançados por dia rodado nos últimos 30 dias: o mês típico do 🚩 Metas também paga eles.
+    val windowEntries by remember(todayDate) {
+        repos.finance.entries(
+            todayDate.minusDays(TypicalDays.WINDOW_DAYS).atStartOfDay(zone).toInstant().toEpochMilli(),
+            todayDate.atStartOfDay(zone).toInstant().toEpochMilli() - 1,
+        )
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val expensePerDay = remember(windowEntries, workedDays, todayDate) {
+        TypicalDays.expensePerDay(windowEntries, workedDays, todayDate, zone)
+    }
     val monthCosts = remember(monthTotals) { CostSplit.breakdown(monthTotals) }
     // Meses fechados (dia 1 ao último dia), do mais recente para trás; só os que tiveram movimento.
     val closedPeriods = remember(month) { ReportMath.closedMonths(CLOSED_MONTHS, month.from + 1, zone) }
@@ -413,6 +423,7 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
             typical = typicalDay,
             workDays = monthWorkDays,
             fixedTotal = monthFixedTotal,
+            expensePerDay = expensePerDay,
             routine = routine,
             profile = profile,
             offDays = monthOffDays,
@@ -1313,6 +1324,8 @@ private fun MonthGoalCheckText(
     fixedTotal: Double,
     off: TypicalDay? = null,
     offDays: Double = 0.0,
+    expensePerDay: Double = 0.0,
+    monthLabel: String = "o mês",
     onUse: ((Double) -> Unit)? = null,
 ) {
     if (typical == null) {
@@ -1330,7 +1343,7 @@ private fun MonthGoalCheckText(
         else -> "; ${typical.outliers} dias fora da curva não entram"
     }
     val withOff = off != null && offDays > 0
-    val c0 = TypicalDays.check(0.0, typical, workDays, fixedTotal, off, offDays)
+    val c0 = TypicalDays.check(0.0, typical, workDays, fixedTotal, off, offDays, expensePerDay)
     val possible = c0.possible
     // Meta que cabe no histórico, em dezenas redondas para baixo (243 → 240).
     val realistic = Math.floor(possible / 10.0) * 10.0
@@ -1341,9 +1354,18 @@ private fun MonthGoalCheckText(
         ""
     }
     val daysText = if (withOff) "~$days dias comuns e ~${Math.round(offDays)} folgas" else "~$days dias"
-    val rest = ")$offText. Rodando $daysText no mês" +
-        (if (fixedTotal > 0) " e pagando ${Format.brlWhole(fixedTotal)} de custo fixo" else "") +
-        ", sobra ~${Format.brlWhole(possible.coerceAtLeast(0.0))} de lucro."
+    // Mês típico, do zero (pedido do dono, 07/12/2026): o card Mês prevê o mês atual somando o que já entrou,
+    // por isso pode mostrar mais (ou menos) que aqui.
+    val pays = listOfNotNull(
+        fixedTotal.takeIf { it > 0 }?.let { "${Format.brlWhole(it)} de custo fixo" },
+        c0.expenses.takeIf { it >= 0.5 }?.let {
+            "~${Format.brlWhole(it)} de gastos lançados (~${Format.brlWhole(expensePerDay)} por dia rodado)"
+        },
+    )
+    val rest = ")$offText. Num mês típico, começando do zero, rodando $daysText" +
+        (if (pays.isEmpty()) "" else ", pagando " + pays.joinToString(" e ")) +
+        ", sobra ~${Format.brlWhole(possible.coerceAtLeast(0.0))} de lucro. " +
+        "(A previsão do card Mês soma o que você já fez em $monthLabel.)"
     // (?) logo depois de "fora da curva não entram": toque mostra quais dias foram e por quê.
     val help = typical.outlierDays.isNotEmpty()
     Text(
@@ -1370,21 +1392,21 @@ private fun MonthGoalCheckText(
         },
     )
     if (goal == null) return
-    val c = TypicalDays.check(goal, typical, workDays, fixedTotal, off, offDays)
+    val c = TypicalDays.check(goal, typical, workDays, fixedTotal, off, offDays, expensePerDay)
     val need = "~${Format.brlWhole(c.neededGross)} de bruto por $dayName" +
         (c.neededGrossOff?.let { " e ~${Format.brlWhole(it)} por folga" } ?: "")
     val normal = "seu normal: ${Format.brlWhole(typical.gross)}" + (if (withOff && off != null) " e ${Format.brlWhole(off.gross)}" else "")
     Text(
         if (c.fits) {
-            "✅ A meta de ${Format.brlWhole(goal)} cabe: pede $need ($normal)."
+            "✅ A meta de ${Format.brlWhole(goal)} cabe num mês típico: pede $need ($normal)."
         } else {
-            "⚠️ A meta de ${Format.brlWhole(goal)} passa do seu normal: pede $need ($normal).\n" +
+            "⚠️ A meta de ${Format.brlWhole(goal)} passa de um mês típico: pede $need ($normal).\n" +
                 if (realistic > 0) {
-                    "💡 Meta que dá para bater pelo seu histórico: até ${Format.brlWhole(realistic)} por mês."
+                    "💡 Meta que dá para bater num mês típico: até ${Format.brlWhole(realistic)} por mês."
                 } else {
-                    "💡 No seu normal, o mês só cobre as contas: nenhuma meta de lucro cabe." +
+                    "💡 Num mês típico só dá para cobrir as contas: nenhuma meta de lucro cabe." +
                         (if (c0.neededGross.isFinite()) {
-                            " Só para pagar os custos fixos precisa de ~${Format.brlWhole(c0.neededGross)} de bruto por $dayName."
+                            " Só para pagar as contas precisa de ~${Format.brlWhole(c0.neededGross)} de bruto por $dayName."
                         } else {
                             ""
                         })
@@ -1407,6 +1429,7 @@ private fun GoalsDialog(
     typical: TypicalDay?,
     workDays: Double,
     fixedTotal: Double,
+    expensePerDay: Double,
     routine: Routine,
     profile: RoutineProfile,
     offDays: Double,
@@ -1441,6 +1464,7 @@ private fun GoalsDialog(
                 MonthGoalCheckText(
                     Format.parse(monthly)?.takeIf { it > 0 }, typical, workDays, fixedTotal,
                     off = profile.off.takeIf { routine.otherJob }, offDays = offDays,
+                    expensePerDay = expensePerDay, monthLabel = monthLabel,
                     onUse = { monthly = Format.input(it) },
                 )
                 if (slices.isNotEmpty()) {

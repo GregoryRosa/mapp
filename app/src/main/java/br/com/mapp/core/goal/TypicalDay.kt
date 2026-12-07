@@ -1,5 +1,7 @@
 package br.com.mapp.core.goal
 
+import br.com.mapp.core.repo.EntryKind
+import br.com.mapp.core.repo.FinanceEntry
 import br.com.mapp.core.shift.Shift
 import br.com.mapp.core.shift.ShiftMath
 import java.time.Instant
@@ -33,8 +35,9 @@ data class TypicalDay(
 }
 
 /**
- * A meta do mês cabe no dia normal? [possible] = lucro líquido que o dia normal dá no mês ([TypicalDay.margin]
- * × [workDays] − [fixed]); [neededGross] = bruto por dia rodado que a meta pede.
+ * A meta do mês cabe num **mês típico** (do zero, só com o dia normal)? [possible] = lucro líquido que o dia
+ * normal dá no mês ([TypicalDay.margin] × [workDays] − [expenses] − [fixed]); [neededGross] = bruto por dia
+ * rodado que a meta pede.
  */
 data class MonthGoalCheck(
     val goal: Double,
@@ -45,6 +48,8 @@ data class MonthGoalCheck(
     val neededGross: Double,
     /** Com folgas do outro emprego: bruto por folga que a meta pede (null sem folgas). */
     val neededGrossOff: Double? = null,
+    /** Gastos lançados esperados no mês (média por dia rodado × dias rodados, folgas incluídas). */
+    val expenses: Double = 0.0,
 ) {
     val fits: Boolean get() = possible >= goal - 0.005
 }
@@ -103,9 +108,10 @@ object TypicalDays {
     }
 
     /**
-     * Confere a meta mensal [goal] (lucro líquido) com o dia normal: [workDays] dias rodados no mês (pelo
-     * costume) e [fixed] de custo fixo do mês. Bruto por dia que a meta pede = (meta + fixo) ÷ dias, na
-     * proporção bruto/sobra do dia normal.
+     * Confere a meta mensal [goal] (lucro líquido) com um mês típico: [workDays] dias rodados no mês (pelo
+     * costume), [fixed] de custo fixo do mês e [expensePerDay] de gastos lançados por dia rodado (correção de
+     * 07/12/2026: a meta é do lucro depois dos gastos lançados, e a conta deixava eles de fora). Bruto por dia
+     * que a meta pede = (meta + fixo + gastos) ÷ sobra do mês, na proporção bruto/sobra do dia normal.
      */
     fun check(
         goal: Double,
@@ -114,15 +120,32 @@ object TypicalDays {
         fixed: Double,
         off: TypicalDay? = null,
         offDays: Double = 0.0,
+        expensePerDay: Double = 0.0,
     ): MonthGoalCheck {
         // Com folgas do outro emprego: [offDays] folgas rodadas no mês, cada uma rendendo o dia de folga [off].
         val base = typical.margin * workDays + (off?.margin ?: 0.0) * offDays
-        val possible = base - fixed
+        val expenses = expensePerDay.coerceAtLeast(0.0) * (workDays + if (off != null) offDays else 0.0)
+        val possible = base - expenses - fixed
         // Quantas vezes o dia normal (comum e folga juntos) a meta pede.
-        val k = if (base > 0) (goal + fixed) / base else Double.POSITIVE_INFINITY
+        val k = if (base > 0) (goal + fixed + expenses) / base else Double.POSITIVE_INFINITY
         val neededGross = if (typical.margin > 0) k * typical.gross else Double.POSITIVE_INFINITY
         val neededOff = off?.takeIf { offDays > 0 }?.let { k * it.gross }
-        return MonthGoalCheck(goal, typical, workDays, fixed, possible, neededGross, neededOff)
+        return MonthGoalCheck(goal, typical, workDays, fixed, possible, neededGross, neededOff, expenses)
+    }
+
+    /**
+     * Gastos lançados por dia rodado: os gastos (combustível, alimentação…) dos últimos [WINDOW_DAYS] antes de
+     * [today] ÷ dias rodados nesse tempo ([worked], a regra de [WorkDays.of]). 0 sem dia rodado.
+     */
+    fun expensePerDay(entries: List<FinanceEntry>, worked: Set<LocalDate>, today: LocalDate, zone: ZoneId): Double {
+        val from = today.minusDays(WINDOW_DAYS)
+        val days = worked.count { it >= from && it < today }
+        if (days == 0) return 0.0
+        val spent = entries
+            .filter { it.kind == EntryKind.EXPENSE }
+            .filter { Instant.ofEpochMilli(it.atMillis).atZone(zone).toLocalDate().let { d -> d >= from && d < today } }
+            .sumOf { it.amount }
+        return spent / days
     }
 
     /** Dias rodados que se espera no mês, pelo costume de cada dia da semana ([exclude] = folgas, à parte). */
