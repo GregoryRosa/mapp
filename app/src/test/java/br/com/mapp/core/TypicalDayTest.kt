@@ -4,6 +4,8 @@ import br.com.mapp.core.goal.TypicalDays
 import br.com.mapp.core.goal.WorkHabit
 import br.com.mapp.core.goal.WorkedDay
 import br.com.mapp.core.model.Platform
+import br.com.mapp.core.repo.EntryKind
+import br.com.mapp.core.repo.FinanceEntry
 import br.com.mapp.core.shift.Shift
 import br.com.mapp.core.shift.ShiftTrip
 import org.junit.Assert.assertEquals
@@ -59,6 +61,37 @@ class TypicalDayTest {
         val tooMuch = TypicalDays.check(4500.0, t, 26.0, 2000.0)
         assertFalse(tooMuch.fits)
         assertTrue(tooMuch.neededGross > t.gross)
+    }
+
+    @Test fun gastos_lancados_entram_no_mes_tipico() {
+        val t = TypicalDays.of((1..7).map { day(it, 250.0) })!!
+        // 26 dias × R$ 230 − R$ 2.000 de fixo − 26 × R$ 15 de gastos = R$ 3.590.
+        val c = TypicalDays.check(3000.0, t, 26.0, 2000.0, expensePerDay = 15.0)
+        assertEquals(390.0, c.expenses, eps)
+        assertEquals(3590.0, c.possible, eps)
+        // A meta pede mais bruto: (3.000 + 2.000 + 390) ÷ (26 × 230) do dia normal.
+        assertEquals((5390.0 / (26 * 230.0)) * 250.0, c.neededGross, eps)
+        assertTrue(c.neededGross > TypicalDays.check(3000.0, t, 26.0, 2000.0).neededGross)
+        // Com folgas do outro emprego, os gastos também valem nas folgas rodadas.
+        val off = TypicalDays.of((1..5).map { day(it, 450.0) })!!
+        assertEquals(15.0 * 24.0, TypicalDays.check(0.0, t, 20.0, 0.0, off, 4.0, 15.0).expenses, eps)
+    }
+
+    @Test fun gastos_por_dia_rodado_nos_ultimos_30_dias() {
+        fun at(day: LocalDate, value: Double, kind: EntryKind = EntryKind.EXPENSE) =
+            FinanceEntry(kind = kind, category = "Alimentação", amount = value, atMillis = day.atTime(12, 0).atZone(zone).toInstant().toEpochMilli())
+        val today = d(25)
+        val entries = listOf(
+            at(d(10), 30.0),
+            at(d(20), 30.0),
+            at(d(22), 100.0, EntryKind.INCOME), // ganho não é gasto
+            at(today, 50.0), // hoje fica fora (como o dia normal)
+            at(LocalDate.of(2026, 10, 1), 80.0), // antes da janela de 30 dias
+        )
+        val worked = setOf(d(10), d(15), d(20), today)
+        // R$ 60 em 3 dias rodados (hoje não conta).
+        assertEquals(20.0, TypicalDays.expensePerDay(entries, worked, today, zone), eps)
+        assertEquals(0.0, TypicalDays.expensePerDay(entries, emptySet(), today, zone), eps)
     }
 
     @Test fun dias_do_mes_pelo_costume() {
