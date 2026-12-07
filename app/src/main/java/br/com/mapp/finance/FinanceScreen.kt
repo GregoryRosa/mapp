@@ -1391,32 +1391,37 @@ private fun MonthGoalCheckText(
             emptyMap()
         },
     )
-    if (goal == null) return
-    val c = TypicalDays.check(goal, typical, workDays, fixedTotal, off, offDays, expensePerDay)
-    val need = "~${Format.brlWhole(c.neededGross)} de bruto por $dayName" +
-        (c.neededGrossOff?.let { " e ~${Format.brlWhole(it)} por folga" } ?: "")
-    val normal = "seu normal: ${Format.brlWhole(typical.gross)}" + (if (withOff && off != null) " e ${Format.brlWhole(off.gross)}" else "")
-    Text(
-        if (c.fits) {
-            "✅ A meta de ${Format.brlWhole(goal)} cabe num mês típico: pede $need ($normal)."
-        } else {
-            "⚠️ A meta de ${Format.brlWhole(goal)} passa de um mês típico: pede $need ($normal).\n" +
-                if (realistic > 0) {
-                    "💡 Meta que dá para bater num mês típico: até ${Format.brlWhole(realistic)} por mês."
-                } else {
-                    "💡 Num mês típico só dá para cobrir as contas: nenhuma meta de lucro cabe." +
-                        (if (c0.neededGross.isFinite()) {
-                            " Só para pagar as contas precisa de ~${Format.brlWhole(c0.neededGross)} de bruto por $dayName."
-                        } else {
-                            ""
-                        })
-                }
-        },
-        style = MaterialTheme.typography.bodySmall,
-        fontWeight = FontWeight.SemiBold,
-        color = if (c.fits) MappColors.Profit else MappColors.Loss,
-    )
-    if (!c.fits && realistic > 0 && onUse != null) {
+    // Meta que dá para bater num mês típico: sempre à vista, também com o campo vazio, com o botão que
+    // preenche o campo (pedido do dono, 07/12/2026).
+    val suggestion = if (realistic > 0) {
+        "💡 Meta que dá para bater num mês típico: até ${Format.brlWhole(realistic)} por mês."
+    } else {
+        "💡 Num mês típico só dá para cobrir as contas: nenhuma meta de lucro cabe." +
+            (if (c0.neededGross.isFinite()) {
+                " Só para pagar as contas precisa de ~${Format.brlWhole(c0.neededGross)} de bruto por $dayName."
+            } else {
+                ""
+            })
+    }
+    if (goal != null) {
+        val c = TypicalDays.check(goal, typical, workDays, fixedTotal, off, offDays, expensePerDay)
+        val need = "~${Format.brlWhole(c.neededGross)} de bruto por $dayName" +
+            (c.neededGrossOff?.let { " e ~${Format.brlWhole(it)} por folga" } ?: "")
+        val normal = "seu normal: ${Format.brlWhole(typical.gross)}" + (if (withOff && off != null) " e ${Format.brlWhole(off.gross)}" else "")
+        Text(
+            if (c.fits) {
+                "✅ A meta de ${Format.brlWhole(goal)} cabe num mês típico: pede $need ($normal)."
+            } else {
+                "⚠️ A meta de ${Format.brlWhole(goal)} passa de um mês típico: pede $need ($normal)."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.SemiBold,
+            color = if (c.fits) MappColors.Profit else MappColors.Loss,
+        )
+    }
+    Text(suggestion, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+    // Botão some quando o campo já está com a meta sugerida.
+    if (realistic > 0 && onUse != null && (goal == null || Math.abs(goal - realistic) >= 0.005)) {
         TextButton(onClick = { onUse(realistic) }) { Text("Usar ${Format.brlWhole(realistic)} como meta mensal") }
     }
 }
