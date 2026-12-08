@@ -81,6 +81,7 @@ import br.com.mapp.finance.BackTopBar
 import br.com.mapp.ui.MappColors
 import br.com.mapp.ui.Routes
 import br.com.mapp.ui.SupportTab
+import br.com.mapp.ui.IconText
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -400,7 +401,7 @@ private fun MyZonesTab() {
     selectedPin?.let { pin ->
         AlertDialog(
             onDismissRequest = { selectedPin = null },
-            title = { Text("📍 ${pin.type.label}") },
+            title = { IconText("📍 ${pin.type.label}") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Marcado em ${pinTime(pin)}.")

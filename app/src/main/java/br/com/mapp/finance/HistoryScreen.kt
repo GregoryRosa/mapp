@@ -21,7 +21,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -67,6 +66,8 @@ import br.com.mapp.core.trip.TripCapture
 import br.com.mapp.core.trip.TripDetails
 import br.com.mapp.overlay.ShiftTracker
 import kotlinx.coroutines.launch
+import br.com.mapp.ui.GlassSurface
+import br.com.mapp.ui.IconText
 
 /** Ofertas que a aba "Todas" mostra de cara; o botão "Carregar mais" vai somando outro tanto. */
 private const val HISTORY_PAGE = 100
@@ -175,13 +176,13 @@ fun HistoryScreen(onBack: () -> Unit) {
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Button(onClick = pull, modifier = Modifier.weight(1f)) { Text("📲 Inserir viagem da Uber") }
-                OutlinedButton(onClick = { manual = TripDetails() to false }) { Text("✎ Digitar") }
+                Button(onClick = pull, modifier = Modifier.weight(1f)) { IconText("📲 Inserir viagem da Uber") }
+                OutlinedButton(onClick = { manual = TripDetails() to false }) { IconText("✎ Digitar") }
             }
             if (armedUntil > now) {
-                Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp)) {
+                GlassSurface(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp)) {
                     Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(
+                        IconText(
                             "📲 Esperando a viagem na Uber: abra Ganhos → a viagem (tela Detalhes da viagem).",
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.weight(1f),
@@ -281,7 +282,7 @@ private fun SwipeToDelete(onDelete: () -> Unit, modifier: Modifier = Modifier, c
 
 @Composable
 private fun AcceptedSummaryCard(t: PeriodTotals) {
-    Card(Modifier.fillMaxWidth()) {
+    GlassSurface(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
                 "${t.rides} ${if (t.rides == 1) "corrida" else "corridas"} · ${Format.brl(t.ridesGross)}",
@@ -296,7 +297,7 @@ private fun AcceptedSummaryCard(t: PeriodTotals) {
                 Text("+ ${Format.brl(t.manualIncome)} em ganhos lançados", style = MaterialTheme.typography.bodySmall)
             }
             if (t.pendingRides > 0) {
-                Text(
+                IconText(
                     "🚕 ${t.pendingRides} em andamento · soma no ganho ao finalizar",
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -311,13 +312,13 @@ private fun OfferCard(record: OfferRecord, onToggleAccepted: () -> Unit) {
     val e = record.evaluated
     val raw = e.raw
     val m = e.metrics
-    Card(Modifier.fillMaxWidth().clickable { expanded = !expanded }) {
+    GlassSurface(Modifier.fillMaxWidth().clickable { expanded = !expanded }) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SignalDot(e.signal)
                 Text(raw.category ?: raw.platform.label, style = MaterialTheme.typography.labelLarge)
                 if (record.accepted == true) {
-                    Text("✓ Aceita", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    IconText("✓ Aceita", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                 }
                 Text(Format.brl(raw.price), fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 Text(Format.dayTime(raw.capturedAt), style = MaterialTheme.typography.bodySmall)

@@ -150,7 +150,7 @@ private fun PermissionsCard(p: Perms, problem: ReaderProblem, onAsk: () -> Unit,
         Text("Permissões", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(6.dp))
         if (p.missing(problem).isEmpty()) {
-            Text("✅ Tudo ativado", style = MaterialTheme.typography.bodyMedium, color = MappColors.Profit)
+            IconText("✅ Tudo ativado", style = MaterialTheme.typography.bodyMedium, color = MappColors.Profit)
         } else {
             PermList(p, problem, onAsk, onChanged)
         }
@@ -299,7 +299,7 @@ private fun NavHoldCard(refresh: Int) {
     GlassCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("🧭 Segurar a navegação", style = MaterialTheme.typography.titleMedium)
+                IconText("🧭 Segurar a navegação", style = MaterialTheme.typography.titleMedium)
                 Text(
                     "Para não perder a corrida aceita na fila",
                     style = MaterialTheme.typography.bodySmall,
@@ -340,7 +340,7 @@ private fun NavHoldCard(refresh: Int) {
                     )
                 }
             }
-            Text(
+            IconText(
                 if (navApp !in installed) {
                     "⚠️ ${navApp.label} não instalado: a rota vai para o ${opens.label}."
                 } else {
@@ -422,7 +422,7 @@ private fun NavHoldCard(refresh: Int) {
 @Composable
 private fun PermRow(label: String, ok: Boolean, onFix: () -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(
+        IconText(
             (if (ok) "✅ " else "⚠️ ") + label, Modifier.weight(1f),
             style = MaterialTheme.typography.bodyMedium,
             color = if (ok) MappColors.Text else MappColors.Warn,
@@ -439,7 +439,7 @@ private fun PermRow(label: String, ok: Boolean, onFix: () -> Unit) {
 private fun ManualPermRow(label: String, ok: Boolean, hint: String, onOpen: () -> Unit, onDone: () -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(
+            IconText(
                 (if (ok) "✅ " else "⚠️ ") + label, Modifier.weight(1f),
                 style = MaterialTheme.typography.bodyMedium,
                 color = if (ok) MappColors.Text else MappColors.Warn,
@@ -448,7 +448,7 @@ private fun ManualPermRow(label: String, ok: Boolean, hint: String, onOpen: () -
         }
         if (!ok) {
             Text(hint, style = MaterialTheme.typography.bodySmall, color = MappColors.TextDim)
-            TextButton(onClick = onDone) { Text("✓ Já fiz", color = MappColors.Teal) }
+            TextButton(onClick = onDone) { IconText("✓ Já fiz", color = MappColors.Teal) }
         }
     }
 }

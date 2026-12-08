@@ -89,7 +89,7 @@ fun PaywallScreen(access: Access, entitlement: Entitlement, onSupport: () -> Uni
                 )
                 o.trialLabel?.let {
                     Spacer(Modifier.height(4.dp))
-                    Text("🎁 $it", style = MaterialTheme.typography.bodyMedium, color = MappColors.Profit)
+                    IconText("🎁 $it", style = MaterialTheme.typography.bodyMedium, color = MappColors.Profit)
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
@@ -112,7 +112,7 @@ fun PaywallScreen(access: Access, entitlement: Entitlement, onSupport: () -> Uni
                 }
             }
             problem?.let {
-                Text("⚠️ $it", style = MaterialTheme.typography.bodySmall, color = MappColors.Warn)
+                IconText("⚠️ $it", style = MaterialTheme.typography.bodySmall, color = MappColors.Warn)
             }
         }
 

@@ -35,7 +35,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -269,7 +268,7 @@ private fun OfferCardTab() {
                         "Ou segure e arraste para mover ou trocar de lugar. As cores das barrinhas seguem o perfil ativo.",
                     style = MaterialTheme.typography.bodySmall,
                 )
-                Card(Modifier.fillMaxWidth()) {
+                GlassSurface(Modifier.fillMaxWidth()) {
                     Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("Nome do app", fontWeight = FontWeight.SemiBold)
@@ -279,7 +278,7 @@ private fun OfferCardTab() {
                     }
                 }
 
-                Card(Modifier.fillMaxWidth()) {
+                GlassSurface(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Tamanho das letras", fontWeight = FontWeight.SemiBold)
                         FontStepper("Linha de cima", layout.topFont) { update(layout.withFont(CardLine.TOP, it)) }
@@ -374,7 +373,7 @@ private fun OfferCardTab() {
                 TextButton(
                     onClick = { update(CardLayout.DEFAULT); selected = null },
                     modifier = Modifier.align(Alignment.CenterHorizontally),
-                ) { Text("↺ Restaurar padrão") }
+                ) { IconText("↺ Restaurar padrão") }
             }
         }
         DragGhost(ctl, rootOffset)
@@ -443,7 +442,7 @@ private fun AvailableCard(
     chipOrigins: MutableMap<Any, Offset>,
     onBounds: (Rect) -> Unit,
 ) {
-    Card(Modifier.fillMaxWidth().onGloballyPositioned { onBounds(it.boundsInRoot()) }) {
+    GlassSurface(Modifier.fillMaxWidth().onGloballyPositioned { onBounds(it.boundsInRoot()) }) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("DISPONÍVEIS — TOQUE OU ARRASTE PARA UM ESPAÇO", style = MaterialTheme.typography.labelMedium)
             if (items.isEmpty()) {
@@ -506,7 +505,7 @@ private fun SlotBox(number: Int, label: String?, usable: Boolean, highlighted: B
     ) {
         if (label != null) {
             Text("$number", Modifier.padding(6.dp).align(Alignment.TopStart), style = MaterialTheme.typography.labelSmall)
-            Text("✓", Modifier.padding(6.dp).align(Alignment.TopEnd), color = colors.primary, fontWeight = FontWeight.Bold)
+            IconText("✓", Modifier.padding(6.dp).align(Alignment.TopEnd), color = colors.primary, fontWeight = FontWeight.Bold)
             Text(
                 label,
                 Modifier.align(Alignment.Center).padding(horizontal = 4.dp, vertical = 2.dp).offset(y = 6.dp),
@@ -632,7 +631,7 @@ private fun SoundCard(
             .onFailure { Toast.makeText(ctx, "Este celular não abriu a lista de sons", Toast.LENGTH_LONG).show() }
     }
 
-    Card(Modifier.fillMaxWidth()) {
+    GlassSurface(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(title, fontWeight = FontWeight.SemiBold)
             Text(hint, style = MaterialTheme.typography.bodySmall)
@@ -652,7 +651,7 @@ private fun SoundCard(
                 }
             }
             OutlinedButton(enabled = sound != GreatSound.OFF, onClick = { player.play(sound, phoneUri) }) {
-                Text("▶ Testar som")
+                IconText("▶ Testar som")
             }
         }
     }
@@ -716,7 +715,7 @@ private fun MediaLayoutCard(
             }
         }
     }
-    Card(Modifier.fillMaxWidth()) {
+    GlassSurface(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(title, fontWeight = FontWeight.SemiBold)
             Text("MODELO", style = MaterialTheme.typography.labelMedium)
@@ -991,7 +990,7 @@ private fun NoticeTab() {
                         "Vale a partir da próxima corrida aceita.",
                     style = MaterialTheme.typography.bodySmall,
                 )
-                Card(Modifier.fillMaxWidth()) {
+                GlassSurface(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         SwitchRow("\"Corrida aceita\" no título", "Texto fixo antes dos itens do título.", layout.headline) {
                             update(layout.copy(headline = it))
@@ -1064,7 +1063,7 @@ private fun NoticeTab() {
                 TextButton(
                     onClick = { update(NoticeLayout.DEFAULT); selected = null },
                     modifier = Modifier.align(Alignment.CenterHorizontally),
-                ) { Text("↺ Restaurar padrão") }
+                ) { IconText("↺ Restaurar padrão") }
             }
         }
         DragGhost(ctl, rootOffset)
@@ -1089,7 +1088,7 @@ private fun StreetViewCard(view: PhotoView, onView: (PhotoView) -> Unit) {
     val used = remember { OverlayPrefs.streetViewBudget(ctx).usedIn(month) }
     val usedSatellite = remember { OverlayPrefs.satelliteBudget(ctx).usedIn(month) }
     val br = Locale("pt", "BR")
-    Card(Modifier.fillMaxWidth()) {
+    GlassSurface(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SwitchRow(
                 title = "Fotos da rua e satélite",

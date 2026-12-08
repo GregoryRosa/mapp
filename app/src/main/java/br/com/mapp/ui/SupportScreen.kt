@@ -142,7 +142,7 @@ fun SupportScreen(onBack: () -> Unit, onAdmin: () -> Unit) {
             )
 
             error?.let {
-                Text("⚠️ $it", style = MaterialTheme.typography.bodySmall, color = MappColors.Warn)
+                IconText("⚠️ $it", style = MaterialTheme.typography.bodySmall, color = MappColors.Warn)
             }
 
             if (tickets.isNotEmpty()) {
@@ -211,13 +211,12 @@ private fun KindChip(label: String, selected: Boolean, modifier: Modifier = Modi
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
+        IconText(
             label,
+            modifier = Modifier.padding(horizontal = 6.dp),
             style = MaterialTheme.typography.labelLarge,
             color = if (selected) MappColors.Text else MappColors.TextDim,
-            textAlign = TextAlign.Center,
             maxLines = 2,
-            modifier = Modifier.padding(horizontal = 6.dp),
         )
     }
 }
@@ -256,7 +255,7 @@ internal fun TicketRow(t: Ticket, showUid: Boolean, onClick: () -> Unit) {
         )
         if (showUid && t.screen.isNotBlank()) {
             Spacer(Modifier.height(4.dp))
-            Text(
+            IconText(
                 "📍 Aberto em: ${t.screen}",
                 style = MaterialTheme.typography.labelMedium,
                 color = MappColors.Teal,
@@ -325,7 +324,7 @@ internal fun ChatScreen(
                 items(messages, key = { it.id }) { m -> Bubble(m, mine = m.fromSupport == fromSupport) }
             }
             error?.let {
-                Text(
+                IconText(
                     "⚠️ $it",
                     style = MaterialTheme.typography.bodySmall,
                     color = MappColors.Warn,

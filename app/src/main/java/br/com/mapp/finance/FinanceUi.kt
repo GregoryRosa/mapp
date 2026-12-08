@@ -24,7 +24,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Calculate
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -78,6 +77,8 @@ import br.com.mapp.ui.MappColors
 import br.com.mapp.ui.SupportTopButton
 import kotlinx.coroutines.delay
 import java.time.ZoneId
+import br.com.mapp.ui.GlassSurface
+import br.com.mapp.ui.IconText
 
 /* Componentes compartilhados pelas telas de finance/. */
 
@@ -99,7 +100,8 @@ internal fun BackTopBar(title: String, onBack: () -> Unit, actions: @Composable 
     )
 }
 
-internal val GreenSignal = Color(0xFF43A047)
+/** O verde único do app (tarefa 18): o mesmo da tela inicial e do "bom" do semáforo. */
+internal val GreenSignal = MappColors.Green
 internal val YellowSignal = Color(0xFFFDD835)
 internal val RedSignal = Color(0xFFE53935)
 
@@ -128,7 +130,7 @@ internal fun SectionTitle(text: String, modifier: Modifier = Modifier) {
 /** Card pequeno com rótulo e valor. */
 @Composable
 internal fun StatCard(label: String, value: String, modifier: Modifier = Modifier, valueColor: Color = Color.Unspecified) {
-    Card(modifier) {
+    GlassSurface(modifier) {
         Column(Modifier.padding(12.dp)) {
             Text(label, style = MaterialTheme.typography.labelMedium)
             Text(
@@ -384,7 +386,7 @@ internal fun CostBreakdownBlock(b: CostBreakdown, km: Double) {
             b.expenses.forEach { ShareRow(it, dot = null, indent = true) }
         }
         if (b.fuelLaunched > 0) {
-            Text(
+            IconText(
                 "⚠ ${Format.brl(b.fuelLaunched)} de combustível lançado em Gastos também já está em " +
                     "${b.car.firstOrNull()?.name ?: CostSplit.FUEL} (km × R$/km): esse valor conta duas vezes no custo.",
                 style = MaterialTheme.typography.bodySmall,
@@ -467,7 +469,7 @@ internal fun ClosedPeriodCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     var expanded by rememberSaveable(key) { mutableStateOf(false) }
-    Card(Modifier.fillMaxWidth().clickable { expanded = !expanded }) {
+    GlassSurface(Modifier.fillMaxWidth().clickable { expanded = !expanded }) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(title, Modifier.weight(1f), fontWeight = FontWeight.Bold)

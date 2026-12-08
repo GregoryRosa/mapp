@@ -41,6 +41,7 @@ import br.com.mapp.maps.GeocodingRepository
 import br.com.mapp.maps.LocationProvider
 import br.com.mapp.overlay.ShiftTracker
 import br.com.mapp.reader.ReaderStatus
+import br.com.mapp.ui.IconText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -187,7 +188,7 @@ internal fun ManualTripDialog(
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (!fromUber) {
-                    TextButton(onClick = onPull) { Text("📲 Puxar os dados da Uber") }
+                    TextButton(onClick = onPull) { IconText("📲 Puxar os dados da Uber") }
                 }
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Platform.entries.forEach { p ->
@@ -232,7 +233,7 @@ internal fun ManualTripDialog(
                 }
                 match?.let { m ->
                     val seen = m.evaluated.raw
-                    Text(
+                    IconText(
                         if (m.accepted == true) {
                             "⚠️ Essa viagem já está no histórico como aceita (${Format.brl(seen.price)} às " +
                                 "${Format.time(seen.capturedAt)}). Inserir de novo conta em dobro."

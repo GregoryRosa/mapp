@@ -3,6 +3,7 @@
 package br.com.mapp.finance
 
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -44,7 +45,6 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.RequestQuote
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -128,6 +128,8 @@ import java.time.YearMonth
 import java.time.ZoneId
 import java.time.ZoneOffset
 import kotlinx.coroutines.launch
+import br.com.mapp.ui.GlassSurface
+import br.com.mapp.ui.IconText
 
 private val EXPENSE_CATEGORIES = listOf("Combustível", "Manutenção", "Alimentação", "Lavagem", "Outros")
 private const val OTHER_PLATFORM = "Outros"
@@ -193,6 +195,8 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
     val now = rememberNow()
     val zone = remember { ZoneId.systemDefault() }
     val ctx = LocalContext.current
+    // Modo simples por padrão (tarefa 19): só bruto, custos e líquido, com "?" em cada um.
+    var detailed by remember { mutableStateOf(FinanceMode.detailed(ctx)) }
     val openShift by remember { ShiftTracker.current(ctx) }.collectAsStateWithLifecycle()
     // "Hoje" = dia de trabalho: com jornada aberta depois da meia-noite, ainda é o dia em que ela começou.
     val todayDate = ReportMath.workDate(openShift?.startedAt, now, zone)
@@ -313,7 +317,14 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item {
+                ModeChips(detailed) {
+                    detailed = it
+                    FinanceMode.setDetailed(ctx, it)
+                }
+            }
+            item {
                 PeriodCard(
+                    detailed = detailed,
                     title = dayTitle(date, todayDate),
                     subtitle = null,
                     totals = dayTotals,
@@ -333,6 +344,7 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
             }
             item {
                 PeriodCard(
+                    detailed = detailed,
                     title = "Semana",
                     subtitle = "Seg ${Format.day(week.from)} às 4h até seg ${Format.day(week.to)} às 4h (fechamento da Uber)",
                     totals = weekTotals,
@@ -346,6 +358,7 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
             }
             item {
                 PeriodCard(
+                    detailed = detailed,
                     title = "Mês · ${ReportMath.monthName(month.from, zone)}",
                     subtitle = null,
                     totals = monthTotals,
@@ -362,11 +375,11 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
                     },
                 )
             }
-            if (closed.isNotEmpty()) {
+            if (detailed && closed.isNotEmpty()) {
                 item { SectionTitle("Meses fechados") }
                 items(closed, key = { "mes-" + it.first.from }) { (p, t) -> ClosedMonthCard(p, t, zone) }
             }
-            if (monthTotals.rides > 0) {
+            if (detailed && monthTotals.rides > 0) {
                 item {
                     Text(
                         "Ganhos incluem ${monthTotals.rides} corridas do mês (${Format.brl(monthTotals.ridesGross)}), " +
@@ -375,7 +388,7 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
                     )
                 }
             }
-            item { UberExtraRow() }
+            if (detailed) item { UberExtraRow() }
             item { SectionTitle("Lançamentos do mês") }
             if (entries.isEmpty()) {
                 item { EmptyText("Nenhum lançamento neste mês. Toque em Lançar para registrar um ganho ou gasto.") }
@@ -456,7 +469,7 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
 private fun UberExtraRow() {
     val ctx = LocalContext.current
     var on by remember { mutableStateOf(OverlayPrefs.isUberExtraOn(ctx)) }
-    Card(Modifier.fillMaxWidth()) {
+    GlassSurface(Modifier.fillMaxWidth()) {
         Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Ganho extra da Uber sozinho", style = MaterialTheme.typography.titleSmall)
@@ -692,12 +705,14 @@ private fun shortDate(date: LocalDate): String =
     "%02d/%02d (%s)".format(date.dayOfMonth, date.monthValue, Format.WEEKDAYS[date.dayOfWeek.value - 1].lowercase())
 
 /**
- * Resumo de um período: bruto, custos e líquido sempre à vista, corridas e tempo embaixo. O botão
- * Bruto/Líquido troca o R$/km e R$/h entre bruto e líquido e mostra de onde vêm os custos
- * (carro: km × custo/km do veículo; mais os gastos lançados).
+ * Resumo de um período: bruto, custos e líquido sempre à vista, cada um com "?" que explica a conta
+ * ([MoneyHelp]). No modo **simples** (padrão, tarefa 19) fica só isso e a meta; no **detalhado**, também
+ * corridas e tempo, o botão Bruto/Líquido (R$/km e R$/h bruto ou líquido e de onde vêm os custos), a
+ * previsão e o rodapé.
  */
 @Composable
 private fun PeriodCard(
+    detailed: Boolean,
     title: String,
     subtitle: String?,
     totals: PeriodTotals,
@@ -711,70 +726,32 @@ private fun PeriodCard(
     goalExtraLine: Boolean = false,
 ) {
     var net by rememberSaveable { mutableStateOf(false) }
+    var help by remember { mutableStateOf<MoneyHelp?>(null) }
     val t = totals
     // Meta batida: o lucro das corridas seguintes já está no custo fixo (abate o do mês).
     val netValue = t.net
-    Card(Modifier.fillMaxWidth()) {
+    GlassSurface(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(title, style = MaterialTheme.typography.titleMedium)
                 titleActions()
                 Spacer(Modifier.weight(1f))
-                NetToggle(net, onToggle = { net = !net })
+                if (detailed) NetToggle(net, onToggle = { net = !net })
             }
-            subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-            // Bruto, custos e líquido sempre à vista; corridas e tempo na linha de baixo (mesmas colunas).
+            if (detailed) subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            // Bruto, custos e líquido sempre à vista, com "?" explicando cada um.
             Row(Modifier.fillMaxWidth()) {
-                LabeledValue("Ganho bruto", Format.brl(t.gross), Modifier.weight(1f))
-                LabeledValue("Custos", Format.brl(t.cost), Modifier.weight(1f), color = RedSignal)
+                LabeledValue("Ganho bruto", Format.brl(t.gross), Modifier.weight(1f), onHelp = { help = MoneyHelp.GROSS })
+                LabeledValue("Custos", Format.brl(t.cost), Modifier.weight(1f), color = RedSignal, onHelp = { help = MoneyHelp.COST })
                 LabeledValue(
                     "Líquido",
                     Format.brl(netValue),
                     Modifier.weight(1f),
                     color = if (netValue < 0) RedSignal else GreenSignal,
+                    onHelp = { help = MoneyHelp.NET },
                 )
             }
-            Row(Modifier.fillMaxWidth()) {
-                LabeledValue("Corridas", t.rides.toString(), Modifier.weight(1f))
-                LabeledValue("Tempo", ShiftMath.duration(t.hours), Modifier.weight(1f))
-                Spacer(Modifier.weight(1f))
-            }
-            if (t.km > 0) {
-                Text(
-                    if (net) {
-                        "${Format.km(t.km)} · ${Format.perKm(t.netPerKm)} · ${Format.perHour(t.netPerHour)} líquidos"
-                    } else {
-                        "${Format.km(t.km)} · ${Format.perKm(t.perKm)} · ${Format.perHour(t.perHour)}"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            if (net) {
-                Text(
-                    "Custos: desgaste ${Format.brl(t.kmCost)} (${Format.km(t.km)} × ${Format.perKm(t.kmCostPerKm)})" +
-                        fixedCostText(t) + " + gastos lançados ${Format.brl(t.expenses)}",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            if (t.manualIncome > 0) {
-                Text(
-                    "Bruto = corridas ${Format.brl(t.ridesGross)} + ganhos lançados ${Format.brl(t.manualIncome)}",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            if (t.pendingRides > 0) {
-                Text(
-                    "🚕 ${t.pendingRides} em andamento · soma no ganho ao finalizar",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            if (goalExtraLine && t.goalExtra >= 0.005) {
-                Text(
-                    "🛡️ Metas do dia e da semana batidas: ${Format.brl(t.goalExtra)} do lucro acima delas adiantados para o " +
-                        "custo fixo do mês (o custo fixo dos próximos dias cai)",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
+            if (detailed) PeriodDetails(t, net, goalExtraLine)
             if (goal != null) {
                 LinearProgressIndicator(progress = { goal.fraction.toFloat() }, modifier = Modifier.fillMaxWidth())
                 Text(
@@ -785,13 +762,129 @@ private fun PeriodCard(
                     },
                     style = MaterialTheme.typography.bodySmall,
                 )
-                forecast?.let { Text(it, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold) }
+                if (detailed) forecast?.let { IconText(it, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold) }
             } else if (goalHint) {
                 Text(noGoalText, style = MaterialTheme.typography.bodySmall)
             }
-            footer()
+            if (detailed) footer()
         }
     }
+    help?.let { h ->
+        AlertDialog(
+            onDismissRequest = { help = null },
+            confirmButton = { TextButton(onClick = { help = null }) { Text("Entendi") } },
+            title = { Text("${h.title} · $title") },
+            text = { Text(h.explain(t)) },
+        )
+    }
+}
+
+/** Linhas do modo detalhado embaixo de bruto/custos/líquido. */
+@Composable
+private fun PeriodDetails(t: PeriodTotals, net: Boolean, goalExtraLine: Boolean) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth()) {
+            LabeledValue("Corridas", t.rides.toString(), Modifier.weight(1f))
+            LabeledValue("Tempo", ShiftMath.duration(t.hours), Modifier.weight(1f))
+            Spacer(Modifier.weight(1f))
+        }
+        if (t.km > 0) {
+            Text(
+                if (net) {
+                    "${Format.km(t.km)} · ${Format.perKm(t.netPerKm)} · ${Format.perHour(t.netPerHour)} líquidos"
+                } else {
+                    "${Format.km(t.km)} · ${Format.perKm(t.perKm)} · ${Format.perHour(t.perHour)}"
+                },
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        if (net) {
+            Text(
+                "Custos: desgaste ${Format.brl(t.kmCost)} (${Format.km(t.km)} × ${Format.perKm(t.kmCostPerKm)})" +
+                    fixedCostText(t) + " + gastos lançados ${Format.brl(t.expenses)}",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        if (t.manualIncome > 0) {
+            Text(
+                "Bruto = corridas ${Format.brl(t.ridesGross)} + ganhos lançados ${Format.brl(t.manualIncome)}",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        if (t.pendingRides > 0) {
+            IconText(
+                "🚕 ${t.pendingRides} em andamento · soma no ganho ao finalizar",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        if (goalExtraLine && t.goalExtra >= 0.005) {
+            IconText(
+                "🛡️ Metas do dia e da semana batidas: ${Format.brl(t.goalExtra)} do lucro acima delas adiantados para o " +
+                    "custo fixo do mês (o custo fixo dos próximos dias cai)",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+    }
+}
+
+/** Simples (padrão) ou detalhado; a escolha fica salva (tarefa 19). */
+@Composable
+private fun ModeChips(detailed: Boolean, onChange: (Boolean) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        FilterChip(selected = !detailed, onClick = { onChange(false) }, label = { Text("Simples") })
+        FilterChip(selected = detailed, onClick = { onChange(true) }, label = { Text("Detalhado") })
+        Text(
+            if (detailed) "Tudo: corridas, tempo, R$/km, previsões e custos por item"
+            else "Toque no ? para ver de onde vem cada número",
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+/** Modo do Financeiro: simples por padrão (tarefa 19, 08/12/2026); só o motorista troca. */
+private object FinanceMode {
+    private const val PREFS = "mapp_finance_ui"
+    private const val KEY_DETAILED = "detailed"
+
+    fun detailed(ctx: Context): Boolean =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_DETAILED, false)
+
+    fun setDetailed(ctx: Context, on: Boolean) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_DETAILED, on).apply()
+    }
+}
+
+/** O "?" de cada número do Financeiro: de onde ele vem, com os valores do período. */
+private enum class MoneyHelp(val title: String) {
+    GROSS("Ganho bruto") {
+        override fun explain(t: PeriodTotals): String = buildString {
+            append("Tudo o que entrou no período, antes de tirar qualquer custo.\n\n")
+            append("Corridas finalizadas: ${Format.brl(t.ridesGross)} (${t.rides})")
+            if (t.manualIncome > 0) append("\nGanhos lançados (inclui o ganho extra da Uber): ${Format.brl(t.manualIncome)}")
+            if (t.pendingRides > 0) append("\n\n${t.pendingRides} em andamento: entram quando terminarem.")
+        }
+    },
+    COST("Custos") {
+        override fun explain(t: PeriodTotals): String = buildString {
+            append("O que o carro e os gastos custaram no período.\n\n")
+            append("Desgaste do carro: ${Format.brl(t.kmCost)}")
+            if (t.km > 0) append(" (${Format.km(t.km)} × ${Format.perKm(t.kmCostPerKm)})")
+            if (t.fixedCost >= 0.005) {
+                append("\nCusto fixo (seguro, financiamento…): ${Format.brl(t.fixedCost)}")
+                if (t.goalExtra >= 0.005) append(", com ${Format.brl(t.goalExtra)} adiantados depois das metas batidas")
+            }
+            append("\nGastos lançados: ${Format.brl(t.expenses)}")
+            append("\n\nO desgaste por km e o custo fixo vêm de Financeiro → Custos fixos.")
+        }
+    },
+    NET("Líquido") {
+        override fun explain(t: PeriodTotals): String =
+            "O que sobra de verdade: ganho bruto ${Format.brl(t.gross)} − custos ${Format.brl(t.cost)} = " +
+                "${Format.brl(t.net)}.\n\nAs metas do dia, da semana e do mês são de lucro líquido."
+    };
+
+    abstract fun explain(t: PeriodTotals): String
 }
 
 /** Calendário para escolher o dia da seção "Hoje" (até hoje). */
@@ -826,9 +919,22 @@ private fun LabeledValue(
     value: String,
     modifier: Modifier = Modifier,
     color: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color.Unspecified,
+    /** Com ele, um "?" ao lado do nome explica o número (o toque vale no nome e no valor). */
+    onHelp: (() -> Unit)? = null,
 ) {
-    Column(modifier) {
-        Text(label, style = MaterialTheme.typography.labelMedium)
+    Column(if (onHelp != null) modifier.clickable(onClick = onHelp) else modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(label, style = MaterialTheme.typography.labelMedium)
+            if (onHelp != null) {
+                Spacer(Modifier.width(4.dp))
+                Box(
+                    Modifier.size(16.dp).border(1.dp, MaterialTheme.colorScheme.outline, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("?", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
         Text(value, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = color)
     }
 }
@@ -997,7 +1103,7 @@ private fun EntryDialog(initial: FinanceEntry?, onDismiss: () -> Unit, onSave: (
                         )
                     }
                     scanMessage?.let {
-                        Text(
+                        IconText(
                             it,
                             style = MaterialTheme.typography.bodySmall,
                             color = if (scanOk) MappColors.Teal else MappColors.Loss,
@@ -1329,7 +1435,7 @@ private fun MonthGoalCheckText(
     onUse: ((Double) -> Unit)? = null,
 ) {
     if (typical == null) {
-        Text(
+        IconText(
             "Para conferir se a meta cabe no seu dia normal, o MApp precisa de pelo menos " +
                 "${TypicalDays.MIN_DAYS} dias rodados nos últimos ${TypicalDays.WINDOW_DAYS}.",
             style = MaterialTheme.typography.bodySmall,
@@ -1368,10 +1474,14 @@ private fun MonthGoalCheckText(
         "(A previsão do card Mês soma o que você já fez em $monthLabel.)"
     // (?) logo depois de "fora da curva não entram": toque mostra quais dias foram e por quê.
     val help = typical.outlierDays.isNotEmpty()
+    // Ícone no lugar do emoji (tarefa 18); texto com o (?) por dentro, por isso não usa o IconText.
+    Row(verticalAlignment = Alignment.Top) {
+    Icon(Icons.Outlined.BarChart, contentDescription = null, modifier = Modifier.padding(top = 1.dp).size(16.dp))
+    Spacer(Modifier.width(6.dp))
     Text(
         buildAnnotatedString {
             append(
-                "📊 Seu $dayName: ${Format.brlWhole(typical.gross)} de bruto, ${Format.brlWhole(typical.margin)} depois do " +
+                "Seu $dayName: ${Format.brlWhole(typical.gross)} de bruto, ${Format.brlWhole(typical.margin)} depois do " +
                     "desgaste (média de ${typical.days} dias$outliers",
             )
             if (help) {
@@ -1391,6 +1501,7 @@ private fun MonthGoalCheckText(
             emptyMap()
         },
     )
+    }
     // Meta que dá para bater num mês típico: sempre à vista, também com o campo vazio, com o botão que
     // preenche o campo (pedido do dono, 07/12/2026).
     val suggestion = if (realistic > 0) {
@@ -1408,7 +1519,7 @@ private fun MonthGoalCheckText(
         val need = "~${Format.brlWhole(c.neededGross)} de bruto por $dayName" +
             (c.neededGrossOff?.let { " e ~${Format.brlWhole(it)} por folga" } ?: "")
         val normal = "seu normal: ${Format.brlWhole(typical.gross)}" + (if (withOff && off != null) " e ${Format.brlWhole(off.gross)}" else "")
-        Text(
+        IconText(
             if (c.fits) {
                 "✅ A meta de ${Format.brlWhole(goal)} cabe num mês típico: pede $need ($normal)."
             } else {
@@ -1419,10 +1530,10 @@ private fun MonthGoalCheckText(
             color = if (c.fits) MappColors.Profit else MappColors.Loss,
         )
     }
-    Text(suggestion, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+    IconText(suggestion, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
     // Botão some quando o campo já está com a meta sugerida.
     if (realistic > 0 && onUse != null && (goal == null || Math.abs(goal - realistic) >= 0.005)) {
-        TextButton(onClick = { onUse(realistic) }) { Text("Usar ${Format.brlWhole(realistic)} como meta mensal") }
+        TextButton(onClick = { onUse(realistic) }) { IconText("Usar ${Format.brlWhole(realistic)} como meta mensal") }
     }
 }
 
