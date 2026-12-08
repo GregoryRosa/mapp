@@ -215,6 +215,7 @@ class OverlayService : LifecycleService() {
         val loc = LocationProvider.get(this)
         location = loc
         if (!startInForeground(loc.hasPermission())) {
+            TripLog.add(this, "⚠ O Android não deixou o copiloto ficar em primeiro plano: copiloto não ligou")
             Toast.makeText(this, "Não foi possível iniciar o copiloto", Toast.LENGTH_LONG).show()
             stopSelf()
             return
@@ -1693,7 +1694,9 @@ class OverlayService : LifecycleService() {
         // localização, sobe sem ele em vez de não ligar.
         val withLocation = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
             (type and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION) != 0
-        return withLocation && tryStart(ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        if (!withLocation || !tryStart(ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)) return false
+        TripLog.add(this, "⚠ Copiloto ligado em segundo plano sem o tipo localização (o Android recusou)")
+        return true
     }
 
     private fun buildNotification(): Notification {
@@ -1788,17 +1791,18 @@ class OverlayService : LifecycleService() {
          * Copiloto automático ([CopilotAutoStart]): a Uber abriu online. Chamado com o MApp em segundo
          * plano — o leitor de Acessibilidade conectado é o que permite ao Android subir o serviço.
          */
-        fun startAuto(ctx: Context, platform: Platform) {
+        fun startAuto(ctx: Context, platform: Platform): Boolean =
             try {
                 ContextCompat.startForegroundService(
                     ctx,
                     Intent(ctx, OverlayService::class.java).putExtra(EXTRA_AUTO, platform.label),
                 )
+                true
             } catch (e: Exception) {
                 Log.w(TAG, "Copiloto automático recusado pelo Android", e)
-                TripLog.add(ctx, "⚠ ${platform.label} online, mas o Android não deixou ligar o copiloto sozinho")
+                TripLog.add(ctx, "⚠ ${platform.label} online, mas o Android não deixou ligar o copiloto sozinho: ${e.javaClass.simpleName}")
+                false
             }
-        }
 
         /** Parar à mão (tela inicial). */
         fun stop(ctx: Context) {
