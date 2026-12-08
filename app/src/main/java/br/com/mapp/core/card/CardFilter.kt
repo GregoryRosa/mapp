@@ -53,8 +53,8 @@ enum class AddressScope(val id: String, val label: String) {
 
 /**
  * Filtro criado pelo usuário em Card → Filtros: quando a corrida casa, o Card ganha a etiqueta com o
- * [name] na [color] (ARGB) e, com [paint], o fundo do Card fica dessa cor (no lugar do semáforo; as
- * barrinhas de cada número continuam com o semáforo). [speak] = a voz diz o nome.
+ * [name] na [color] (ARGB) e, com [paint], a **borda** do Card fica dessa cor (o fundo continua no
+ * semáforo — tarefa 8, 08/12/2026; `CardFrame`). [speak] = a voz diz o nome.
  * - [item] de endereço: casa se alguma das [words] aparece no endereço ([scope]);
  * - [item] de número: casa se o valor está entre [min] e [max] (um dos dois pode ficar vazio).
  * O filtro só **mostra**: nunca aceita nem recusa corrida.
@@ -126,7 +126,7 @@ object CardFilters {
         return (f.min == null || v >= f.min) && (f.max == null || v <= f.max)
     }
 
-    /** Cor do fundo do Card: a do 1º filtro que casou e pinta; null = fica o semáforo. */
+    /** Cor que o filtro dá ao Card (a borda; na notificação e em Atividades, a cor de destaque): a do 1º filtro que casou e pinta; null = nenhum. */
     fun paintColor(matched: List<CardFilter>): Int? = matched.firstOrNull { it.paint }?.color
 
     /** Nomes que a voz diz (filtros com "falar o nome"), sem repetir. */
