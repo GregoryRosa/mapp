@@ -3,6 +3,7 @@ package br.com.mapp.core
 import br.com.mapp.core.card.AddressScope
 import br.com.mapp.core.card.CardFilter
 import br.com.mapp.core.card.CardFilters
+import br.com.mapp.core.card.CardFrame
 import br.com.mapp.core.card.FilterField
 import br.com.mapp.core.engine.OfferEvaluator
 import br.com.mapp.core.model.EvaluatedOffer
@@ -219,5 +220,16 @@ class CardFilterTest {
         assertFalse(CardFilters.darkText(0xFF212121.toInt()))
         assertFalse(CardFilters.darkText(0xFFC62828.toInt()))
         assertEquals(12, CardFilters.PALETTE.toSet().size)
+    }
+
+    @Test
+    fun borda_do_card_leva_filtro_e_parada_e_o_fundo_fica_no_semaforo() {
+        // Tarefa 8: filtro que pinta e parada saem do fundo e viram a borda, de fora para dentro.
+        val roxo = 0xFF7B1FA2.toInt()
+        val filtro = 0xFFE53935.toInt()
+        assertEquals(emptyList<Int>(), CardFrame.colors(null, withStop = false, stopColor = roxo))
+        assertEquals(listOf(roxo), CardFrame.colors(null, withStop = true, stopColor = roxo))
+        assertEquals(listOf(filtro), CardFrame.colors(filtro, withStop = false, stopColor = roxo))
+        assertEquals(listOf(filtro, roxo), CardFrame.colors(filtro, withStop = true, stopColor = roxo))
     }
 }

@@ -84,7 +84,7 @@ class OfferCardView(
     private val closeButton = headerButton("✕", "Fechar") { onClose() }
     // Sem "+1" no cabeçalho (tarefa 10, 08/12/2026): toque sem querer virava corrida fantasma. A corrida
     // é contada sozinha pelas telas da Uber; a que escapar entra por Ofertas (marcar ou Inserir viagem).
-    private val headerView = CardHeaderView(context, listOf(minimizeButton, closeButton))
+    private val headerView = CardHeaderView(context, listOf(minimizeButton, closeButton), ownFrame = false)
     private val header = headerView.view
     private var profile: FilterProfile? = null
 
@@ -309,6 +309,8 @@ class OfferCardView(
     private fun bindHeader(o: EvaluatedOffer) {
         val matched = CardFilters.matching(OverlayPrefs.cardFilters(context), o)
         headerView.bind(o, profile, OverlayPrefs.cardLayout(context), matched)
+        // Filtro que pinta e parada: borda em volta do Card inteiro (tarefa 8), por cima do conteúdo.
+        root.foreground = headerView.frame(14f * density)
     }
 
     private fun bindReasons(o: EvaluatedOffer) {

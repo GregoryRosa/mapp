@@ -3,7 +3,9 @@ package br.com.mapp.overlay
 import android.content.Context
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextUtils
@@ -21,6 +23,7 @@ import br.com.mapp.core.card.AddressItem
 import br.com.mapp.core.card.AddressRow
 import br.com.mapp.core.card.CardFilter
 import br.com.mapp.core.card.CardFilters
+import br.com.mapp.core.card.CardFrame
 import br.com.mapp.core.card.CardLayout
 import br.com.mapp.core.card.CardMetric
 import br.com.mapp.core.card.CardValues
@@ -38,13 +41,21 @@ import br.com.mapp.maps.MapViews
  * com a letra na cor do marcador do mini mapa) e as etiquetas dos filtros que casaram (Card → Filtros).
  * [trailing] = botões à direita da linha de cima (minimizar/fechar).
  * Usado pelo [OfferCardView] e pela prévia da tela de estilo.
+ *
+ * O fundo é **sempre** o semáforo (tarefa 8); filtro que pinta e parada viram a **borda** ([frame]).
+ * [ownFrame] = o próprio cabeçalho desenha a borda (prévias, que mostram só ele); no Card de verdade o
+ * [OfferCardView] desenha a borda em volta do Card inteiro.
  */
-class CardHeaderView(private val context: Context, private val trailing: List<TextView> = emptyList()) {
+class CardHeaderView(
+    private val context: Context,
+    private val trailing: List<TextView> = emptyList(),
+    private val ownFrame: Boolean = true,
+) {
     private val density = context.resources.displayMetrics.density
 
     /**
      * Selo do semáforo (tarefa 9): bolinha na cor da decisão com ✓ / ! / ✕ — a forma diz o mesmo que a
-     * cor (daltonismo) e o selo continua lá quando o fundo é do filtro ou o roxo da parada.
+     * cor (daltonismo).
      */
     private val signalBadge = TextView(context).apply {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
@@ -101,16 +112,17 @@ class CardHeaderView(private val context: Context, private val trailing: List<Te
 
     /**
      * [filters] = filtros do usuário que casaram com a oferta, na ordem da lista (`CardFilters.matching`):
-     * o 1º que pinta dá a cor do fundo; todos aparecem como etiqueta.
+     * o 1º que pinta dá a cor da borda; todos aparecem como etiqueta.
      */
     fun bind(o: EvaluatedOffer, profile: FilterProfile?, layout: CardLayout, filters: List<CardFilter> = emptyList()) {
-        // Cor do fundo: filtro do usuário > corrida com parada (roxo) > semáforo. As barrinhas de cada
-        // item continuam com o semáforo.
+        // Fundo sempre no semáforo (tarefa 8): a decisão se vê de relance, igual em toda corrida. O filtro
+        // que pinta e a parada (roxo) vão para a borda — `frame`.
         val withStop = RideRoute.stopCount(o.raw) > 0
-        val paint = CardFilters.paintColor(filters)
-        val darkText = if (paint != null) CardFilters.darkText(paint) else !withStop && o.signal == Signal.YELLOW
+        frameColors = CardFrame.colors(CardFilters.paintColor(filters), withStop, STOP_PURPLE)
+        val darkText = o.signal == Signal.YELLOW
         val fg = if (darkText) DARK_TEXT else WHITE
-        view.background = ColorDrawable(paint ?: if (withStop) STOP_PURPLE else signalColor(o.signal))
+        view.background = ColorDrawable(signalColor(o.signal))
+        if (ownFrame) view.foreground = frame(dp(14).toFloat())
         trailing.forEach { it.setTextColor(fg) }
         bindBadge(o.signal, fg, layout.topFont / 100f)
 
@@ -146,6 +158,28 @@ class CardHeaderView(private val context: Context, private val trailing: List<Te
         bindTags(filters, fg)
     }
 
+    /** Cores da borda do último [bind], de fora para dentro (vazio = sem borda colorida). */
+    var frameColors: List<Int> = emptyList()
+        private set
+
+    /**
+     * Borda colorida para desenhar **por cima** do Card ([android.view.View.setForeground]), com cantos de
+     * [radiusPx]: uma faixa de `CardFrame.WIDTH_DP` por cor, de fora para dentro. null = sem borda.
+     */
+    fun frame(radiusPx: Float): Drawable? {
+        if (frameColors.isEmpty()) return null
+        val w = dp(CardFrame.WIDTH_DP)
+        val layers = frameColors.mapIndexed { i, color ->
+            GradientDrawable().apply {
+                cornerRadius = (radiusPx - i * w).coerceAtLeast(0f)
+                setStroke(w, color)
+            }
+        }
+        return LayerDrawable(layers.toTypedArray()).apply {
+            layers.indices.forEach { i -> setLayerInset(i, i * w, i * w, i * w, i * w) }
+        }
+    }
+
     /** Selo ✓ / ! / ✕ na cor do semáforo, com borda na cor do texto (aparece também sobre o próprio semáforo). */
     private fun bindBadge(signal: Signal, fg: Int, scale: Float) {
         signalBadge.text = SignalMark.symbol(signal)
@@ -177,7 +211,7 @@ class CardHeaderView(private val context: Context, private val trailing: List<Te
                 ellipsize = TextUtils.TruncateAt.END
                 maxWidth = dp(if (filters.size == 1) 260 else 120)
                 setPadding(dp(8), dp(2), dp(8), dp(2))
-                // Borda na cor do texto do Card: a etiqueta aparece mesmo quando é ela que pinta o fundo.
+                // Borda na cor do texto do Card: a etiqueta se destaca sobre qualquer cor do semáforo.
                 background = GradientDrawable().apply {
                     cornerRadius = dp(10).toFloat()
                     setColor(f.color)

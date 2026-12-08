@@ -376,8 +376,9 @@ private fun FilterEditor(
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     ToggleRow(
-                        "Pintar o Card com a cor",
-                        "Desligado: o Card fica com a cor do semáforo e só a etiqueta ganha a cor.",
+                        "Borda do Card na cor",
+                        "O fundo do Card fica sempre com a cor do semáforo; ligado, a borda em volta dele ganha a " +
+                            "cor do filtro. Desligado: só a etiqueta ganha a cor.",
                         paint,
                     ) { paint = it }
                     ToggleRow(
