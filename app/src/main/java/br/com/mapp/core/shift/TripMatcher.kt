@@ -22,7 +22,15 @@ import br.com.mapp.core.model.TripStage
  *
  * Etapas (Uber): "Encontro com" = aceita, indo buscar (ainda pode ser cancelada); "Destino de" =
  * passageiro embarcou, viagem confirmada; "Como foi a viagem?" = terminou; "Procurando viagens"
- * ([TripStage.IDLE]) = sem corrida.
+ * ([TripStage.IDLE]) = sem corrida; aviso "Viagem cancelada" ([TripStage.CANCELLED]) = o passageiro
+ * cancelou.
+ *
+ * **Cancelamento na hora** (pedido do dono, 07/12/2026 — antes só era visto quando a corrida seguinte
+ * aparecia): aviso de cancelamento na tela fecha a busca aberta mais recente como cancelada pelo
+ * passageiro ([Result.riderCancelled]); tela inicial **parada** ([TripEvent.steady]: a Uber voltou a
+ * procurar viagens e ficou lá) fecha as abertas na hora, sem esperar [IDLE_CONFIRM_MS] — é o que
+ * acontece quando o motorista cancela. Se a tela da mesma corrida voltar depois disso (o motorista só
+ * tinha saído dela), a corrida volta sozinha ([Result.reopened]).
  *
  * Telas que passaram rápido demais (aceite/fim muito rápidos, Waze na frente) são recuperadas depois:
  * - **aceite não lido**: o passageiro novo só aparece no embarque ou na volta para a Uber → conta a
@@ -95,6 +103,14 @@ class TripMatcher<K : Any>(
          * corrida): nada fecha — pode ser só o motorista olhando outra tela da Uber.
          */
         val idleWaiting: Boolean = false,
+        /** Busca fechada pelo aviso de cancelamento da tela: quem cancelou foi o passageiro. */
+        val riderCancelled: Boolean = false,
+        /**
+         * A tela da corrida fechada como cancelada pela tela inicial voltou (mesmo passageiro, sem
+         * oferta nova): ela não foi cancelada — volta a ser a corrida aberta (o overlay devolve a corrida
+         * à jornada, como o "Não foi cancelada").
+         */
+        val reopened: Boolean = false,
     )
 
     /** Oferta na memória. */
@@ -142,6 +158,8 @@ class TripMatcher<K : Any>(
     /** Última corrida fechada como cancelada e quando: o motorista pode dizer que não foi ([reopenCancelled]). */
     private var lastCancelled: Rider? = null
     private var lastCancelledAt = 0L
+    /** [lastCancelled] foi fechada pela tela inicial (não pelo aviso nem por outro passageiro): pode voltar sozinha. */
+    private var lastCancelledByIdle = false
 
     /** Corrida finalizada sem a tela de fim ter aparecido: a avaliação dela ainda pode vir. */
     private class Owed(val platform: Platform?, val at: Long)
@@ -296,6 +314,7 @@ class TripMatcher<K : Any>(
         finishAt.clear()
         idleSince.clear()
         lastCancelled = null
+        lastCancelledByIdle = false
         changes++
     }
 
@@ -308,7 +327,8 @@ class TripMatcher<K : Any>(
         }
         return when (event.stage) {
             TripStage.FINISHED -> finished(event.platform, now)
-            TripStage.IDLE -> idle(event.platform, now)
+            TripStage.IDLE -> idle(event.platform, now, event.steady)
+            TripStage.CANCELLED -> cancelled(event.platform, now)
             TripStage.ACCEPTED, TripStage.ON_TRIP -> active(event, now)
         }.copy(platform = event.platform)
     }
@@ -366,22 +386,25 @@ class TripMatcher<K : Any>(
 
     /**
      * Tela inicial: nenhuma corrida em andamento NESTE app ([platform]); as dos outros apps seguem.
-     * Com corrida aberta, só fecha quando a tela inicial continua há [IDLE_CONFIRM_MS] sem nenhuma tela
-     * de corrida no meio (a Uber repete o aviso a cada 30 s) — olhar o perfil, as taxas ou os ganhos no
-     * meio da corrida não fecha nada.
+     * Com corrida aberta, fecha na hora se a tela inicial está **parada** ([steady]: o motorista
+     * cancelou e a Uber voltou a procurar viagens); lida de passagem, só fecha quando continua há
+     * [IDLE_CONFIRM_MS] sem nenhuma tela de corrida no meio (a Uber repete o aviso a cada 30 s) — olhar o
+     * perfil, as taxas ou os ganhos no meio da corrida não fecha nada.
      */
-    private fun idle(platform: Platform?, now: Long): Result<K> {
+    private fun idle(platform: Platform?, now: Long, steady: Boolean = false): Result<K> {
         // Ofertas que não viraram corrida e o app voltou a procurar: foram recusadas ou expiraram.
         for (o in offers) {
             if (o.key !in counted && o.idleAt == null && samePlatform(platform, o.platform)) o.idleAt = now
         }
         val since = idleSince.getOrPut(platform?.name.orEmpty()) { now }
-        val confirmed = now - since >= IDLE_CONFIRM_MS
+        val confirmed = steady || now - since >= IDLE_CONFIRM_MS
+        // Parada logo depois do aceite também é cancelamento (aceitou e desistiu): espera bem menos.
+        val settle = if (steady) minOf(settleMs, STEADY_SETTLE_MS) else settleMs
         var finished = 0
         var cancelled = false
         var waiting = false
         for (r in riders.toList().filter { samePlatform(platform, it.platform) }) {
-            val end = ending(r, now, wait = true)
+            val end = ending(r, now, wait = true, settle = settle)
             if (end != Ending.WAIT && !confirmed) {
                 waiting = true
                 continue
@@ -394,12 +417,34 @@ class TripMatcher<K : Any>(
                         cancelled = true
                         lastCancelled = r
                         lastCancelledAt = now
+                        lastCancelledByIdle = true
                     }
                 }
                 Ending.WAIT -> Unit
             }
         }
         return Result(null, newRide = false, cancelledPickup = cancelled, finishedUnseen = finished, idleWaiting = waiting)
+    }
+
+    /**
+     * Aviso de corrida cancelada na tela: o passageiro cancelou a busca aberta mais recente daquele app
+     * (sem embarque — depois do embarque a Uber não deixa o passageiro cancelar). Fecha na hora, sem
+     * esperar a tela inicial. Sem busca aberta, com o passageiro atual a bordo: era a corrida aceita na
+     * fila — ela sai da memória de ofertas, para não ser contada quando a viagem atual acabar.
+     */
+    private fun cancelled(platform: Platform?, now: Long): Result<K> {
+        val r = riders.lastOrNull { samePlatform(platform, it.platform) && !it.started }
+        if (r == null) {
+            val queued = offers.lastOrNull { it.key !in counted && it.duringTrip && samePlatform(platform, it.platform) }
+            if (queued != null) offers.remove(queued)
+            return Result(null, newRide = false)
+        }
+        close(r, now)
+        if (!r.counted) return Result(null, newRide = false)
+        lastCancelled = r
+        lastCancelledAt = now
+        lastCancelledByIdle = false
+        return Result(null, newRide = false, cancelledPickup = true, riderCancelled = true)
     }
 
     /**
@@ -410,11 +455,33 @@ class TripMatcher<K : Any>(
         val r = lastCancelled ?: return false
         lastCancelled = null
         if (now - lastCancelledAt > REOPEN_MS || r in riders) return false
+        reopen(r)
+        return true
+    }
+
+    private fun reopen(r: Rider) {
         r.name?.let { name -> gone.removeAll { sameName(it.name, name) && samePlatform(r.platform, it.platform) } }
         val at = riders.indexOfFirst { it.since > r.since }
         if (at < 0) riders.addLast(r) else riders.add(at, r)
         changes++
-        return true
+    }
+
+    /**
+     * A tela da corrida fechada pela tela inicial voltou ([name] = o mesmo passageiro, até [REOPEN_MS]
+     * depois, sem oferta nova daquele app no meio — senão pode ser o mesmo passageiro pedindo de novo):
+     * o motorista só tinha saído dela. Ela volta a ser a corrida aberta. null = não é o caso.
+     */
+    private fun reopenByScreen(name: String, event: TripEvent, now: Long): Result<K>? {
+        val r = lastCancelled ?: return null
+        val known = r.name ?: return null
+        if (!lastCancelledByIdle || !sameName(known, name) || !samePlatform(event.platform, r.platform)) return null
+        if (now - lastCancelledAt > REOPEN_MS || r in riders) return null
+        if (offers.any { it.firstAt > lastCancelledAt && samePlatform(event.platform, it.platform) }) return null
+        lastCancelled = null
+        reopen(r)
+        val started = event.stage == TripStage.ON_TRIP && !r.started
+        if (started) r.started = true
+        return Result(null, newRide = false, started = started, reopened = true)
     }
 
     private fun active(event: TripEvent, now: Long): Result<K> {
@@ -433,6 +500,7 @@ class TripMatcher<K : Any>(
             return Result(o?.key, newRide = true)
         }
         val known = riders.firstOrNull { r -> r.name?.let { sameName(it, name) } == true }
+        if (known == null) reopenByScreen(name, event, now)?.let { return it }
         if (known == null && isGhost(name, event.platform)) return Result(null, newRide = false)
         val rider = known ?: adopt(name, event, now, boarding)
         if (rider != null) {
@@ -549,10 +617,10 @@ class TripMatcher<K : Any>(
     }
 
     /** Corrida aberta que saiu da tela: terminou ou foi cancelada? */
-    private fun ending(r: Rider, now: Long, wait: Boolean): Ending {
+    private fun ending(r: Rider, now: Long, wait: Boolean, settle: Long = settleMs): Ending {
         if (r.started || r.finishSeen) return Ending.FINISHED
         val elapsed = now - r.since
-        if (wait && elapsed < settleMs) return Ending.WAIT
+        if (wait && elapsed < settle) return Ending.WAIT
         return if (likelyOver(r, now)) Ending.FINISHED else Ending.CANCELLED
     }
 
@@ -742,6 +810,12 @@ class TripMatcher<K : Any>(
          * fechar a corrida (finalizada ou cancelada). A Uber repete a tela inicial a cada 30 s.
          */
         const val IDLE_CONFIRM_MS = 3 * 60_000L
+
+        /**
+         * Tela inicial parada ([TripEvent.steady]) fecha a corrida aberta há pelo menos isto (antes, a
+         * troca de tela logo depois do aceite).
+         */
+        const val STEADY_SETTLE_MS = 15_000L
 
         /** Até quanto tempo depois de fechada a busca cancelada pode voltar ([reopenCancelled]). */
         private const val REOPEN_MS = 15 * 60_000L

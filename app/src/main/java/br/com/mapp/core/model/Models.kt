@@ -328,9 +328,16 @@ enum class TripStage {
     /**
      * Sem corrida: tela inicial esperando chamada (Uber: "Procurando viagens"). Corrida que ainda
      * estava aberta terminou sem a tela de fim ter sido lida (só pela imagem — o texto mistura a
-     * tela de fundo).
+     * tela de fundo). Com [TripEvent.steady] = a tela inicial ficou parada na imagem por uns segundos
+     * (motorista cancelou: a Uber volta a procurar) — fecha a corrida aberta na hora.
      */
     IDLE,
+    /**
+     * Aviso de corrida cancelada na tela (Uber: "Viagem cancelada", "O usuário cancelou a viagem"): o
+     * **passageiro** cancelou — quando é o motorista, a Uber só volta para a tela inicial (pedido do
+     * dono, 07/12/2026). Fecha na hora a busca aberta mais recente daquele app.
+     */
+    CANCELLED,
 }
 
 /**
@@ -345,6 +352,11 @@ data class TripEvent(
     val km: Double? = null,
     /** App em que a tela foi lida: a tela inicial da Uber não fecha corrida da 99. */
     val platform: Platform? = null,
+    /**
+     * Só [TripStage.IDLE]: a tela inicial está parada na imagem há uns segundos, sem outra tela no
+     * meio (`TripStageTracker`) — não é só uma passagem rápida por ela (olhar o perfil da Uber).
+     */
+    val steady: Boolean = false,
 )
 
 enum class PointRole { PICKUP, DROPOFF }

@@ -21,6 +21,10 @@ import android.view.WindowManager
  * de [ASK_MS] (sem resposta = conta como do motorista, o mesmo que a Uber faria se foi ele). Janela no
  * alto da tela, recebe toque só nela (o resto passa para o app de corrida). Uma pergunta por vez: a
  * nova fecha a anterior como sem resposta. Só pergunta e grava — nunca toca na Uber.
+ *
+ * **Aviso do passageiro** (07/12/2026): quando a Uber mostra na tela que a corrida foi cancelada, quem
+ * cancelou foi o passageiro — o aviso só confirma ("Passageiro cancelou"), some em [RIDER_MS] e sem
+ * resposta fica do passageiro; os botões continuam para corrigir.
  */
 class CancelAskView(private val host: OverlayHost) {
 
@@ -36,6 +40,9 @@ class CancelAskView(private val host: OverlayHost) {
     /** Pergunta na tela: [answer] recebe a resposta ([Answer.NO_ANSWER] quando some sozinha). */
     private var answer: ((Answer) -> Unit)? = null
 
+    /** Há pergunta na tela esperando resposta. */
+    val isAsking: Boolean get() = answer != null
+
     private val titleView = TextView(context).apply {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
         typeface = Typeface.DEFAULT_BOLD
@@ -47,7 +54,7 @@ class CancelAskView(private val host: OverlayHost) {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
         setTextColor(SECONDARY)
         gravity = Gravity.CENTER
-        text = "Só o que você cancelou conta na taxa de cancelamento da Uber. Corrida continua? Toque em Não foi cancelada."
+        text = ASK_HINT
     }
 
     private val box = LinearLayout(context).apply {
@@ -86,13 +93,22 @@ class CancelAskView(private val host: OverlayHost) {
 
     private val timeout = Runnable { close(Answer.NO_ANSWER) }
 
-    /** Pergunta quem cancelou a corrida [label] ("UberX R$ 12,50"); [onAnswer] recebe a resposta. */
-    fun ask(label: String, onAnswer: (Answer) -> Unit) {
+    /**
+     * Pergunta quem cancelou a corrida [label] ("UberX R$ 12,50"); [onAnswer] recebe a resposta.
+     * [riderSaid] = a Uber avisou na tela que o passageiro cancelou: só confirma, por menos tempo.
+     */
+    fun ask(label: String, riderSaid: Boolean = false, onAnswer: (Answer) -> Unit) {
         close(Answer.NO_ANSWER) // pergunta anterior sem resposta
         answer = onAnswer
-        titleView.text = "Corrida cancelada · $label\nQuem cancelou?"
+        if (riderSaid) {
+            titleView.text = "Passageiro cancelou · $label"
+            hint.text = "A Uber avisou na tela: não conta na sua taxa de cancelamento. Foi você ou a corrida continua? Toque abaixo."
+        } else {
+            titleView.text = "Corrida cancelada · $label\nQuem cancelou?"
+            hint.text = ASK_HINT
+        }
         box.minimumWidth = (context.resources.displayMetrics.widthPixels * 0.8).toInt().coerceAtMost(dp(MAX_WIDTH_DP))
-        handler.postDelayed(timeout, ASK_MS)
+        handler.postDelayed(timeout, if (riderSaid) RIDER_MS else ASK_MS)
         if (attached) return
         try {
             windowManager.addView(box, params)
@@ -101,6 +117,9 @@ class CancelAskView(private val host: OverlayHost) {
             Log.w(TAG, "Não foi possível perguntar quem cancelou", e)
         }
     }
+
+    /** Responde a pergunta aberta sem o toque (a tela da corrida voltou: [Answer.NOT_CANCELLED]). */
+    fun respond(a: Answer) = close(a)
 
     fun destroy() {
         handler.removeCallbacksAndMessages(null)
@@ -139,6 +158,9 @@ class CancelAskView(private val host: OverlayHost) {
         const val TAG = "MApp/CancelAsk"
         /** Sem resposta neste tempo, a pergunta some e o cancelamento fica como do motorista. */
         const val ASK_MS = 120_000L
+        /** Aviso do passageiro (a Uber já disse quem cancelou): some antes. */
+        const val RIDER_MS = 30_000L
+        const val ASK_HINT = "Só o que você cancelou conta na taxa de cancelamento da Uber. Corrida continua? Toque em Não foi cancelada."
         const val TOP_DP = 72
         const val MAX_WIDTH_DP = 340
         val WHITE = 0xFFFFFFFF.toInt()
