@@ -135,7 +135,7 @@ fun HomeScreen(onNavigate: (String) -> Unit) {
 
             if (updatedFrom != null) {
                 GlassCard(glow = true) {
-                    Text(
+                    IconText(
                         "✅ Atualização instalada: versão $version" +
                             if (updatedFrom.isNotEmpty()) " (antes era a $updatedFrom)" else "",
                         style = MaterialTheme.typography.titleSmall,
@@ -146,7 +146,7 @@ fun HomeScreen(onNavigate: (String) -> Unit) {
             // Falta algo para o copiloto funcionar: um aviso só, que leva aos Ajustes.
             if (missing.isNotEmpty()) {
                 GlassCard(onClick = { onNavigate(Routes.SETTINGS) }) {
-                    Text(
+                    IconText(
                         "⚠️ Falta ativar: ${missing.joinToString(", ")}",
                         style = MaterialTheme.typography.titleSmall,
                         color = MappColors.Warn,
@@ -260,7 +260,7 @@ private fun TodayCard(copilotRunning: Boolean, onOpen: () -> Unit) {
                     style = MaterialTheme.typography.titleMedium,
                     color = MappColors.Text,
                 )
-                Text(status, style = MaterialTheme.typography.labelMedium, color = statusColor)
+                IconText(status, style = MaterialTheme.typography.labelMedium, color = statusColor)
             }
             Text("Detalhes →", style = MaterialTheme.typography.labelMedium, color = MappColors.Teal)
         }
@@ -282,7 +282,7 @@ private fun TodayCard(copilotRunning: Boolean, onOpen: () -> Unit) {
                     style = MaterialTheme.typography.bodyMedium,
                     color = MappColors.Text,
                 )
-                Text(
+                IconText(
                     if (goal.reached) "✅ batida" else "${goal.percent}%",
                     style = MaterialTheme.typography.labelLarge,
                     color = if (goal.reached) MappColors.Lilac else MappColors.Teal,
@@ -323,7 +323,7 @@ private fun TodayCard(copilotRunning: Boolean, onOpen: () -> Unit) {
         val dim = MaterialTheme.typography.bodySmall
         if (t.pendingRides > 0) {
             Spacer(Modifier.height(8.dp))
-            Text("🚕 ${t.pendingRides} em andamento · soma ao finalizar", style = dim, color = MappColors.Teal)
+            IconText("🚕 ${t.pendingRides} em andamento · soma ao finalizar", style = dim, color = MappColors.Teal)
         }
         if (t.isEmpty) {
             Spacer(Modifier.height(8.dp))
@@ -335,7 +335,7 @@ private fun TodayCard(copilotRunning: Boolean, onOpen: () -> Unit) {
         }
         if (cur != null && cur.countsKm && !copilotRunning) {
             Spacer(Modifier.height(8.dp))
-            Text("⚠️ Copiloto parado: os km não estão sendo contados.", style = dim, color = MappColors.Warn)
+            IconText("⚠️ Copiloto parado: os km não estão sendo contados.", style = dim, color = MappColors.Warn)
         }
     }
 }

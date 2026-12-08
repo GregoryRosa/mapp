@@ -27,7 +27,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -213,7 +212,7 @@ private const val FILL_DAYS = 62L
 
 @Composable
 private fun TotalCard(title: String, totals: PeriodTotals, status: String? = null, empty: String = "Sem jornadas no período.") {
-    Card(Modifier.fillMaxWidth()) {
+    GlassSurface(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -277,7 +276,7 @@ private fun ShiftRow(shift: Shift, s: ShiftSummary, zone: ZoneId, onDelete: () -
     val end = Instant.ofEpochMilli(shift.endedAt ?: (shift.startedAt + shift.activeMs)).atZone(zone)
     // Fim em outro dia (passou da meia-noite) leva a data junto.
     val endText = HOUR.format(end) + if (end.toLocalDate() != start.toLocalDate()) " (${SHORT_DAY.format(end)})" else ""
-    Card(Modifier.fillMaxWidth().clickable { expanded = !expanded }) {
+    GlassSurface(Modifier.fillMaxWidth().clickable { expanded = !expanded }) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -326,7 +325,7 @@ private fun SummaryBlock(s: ShiftSummary) {
             Stat("Média/corrida", s.avgTripKm?.let { ShiftMath.km(it) } ?: "—", Modifier.weight(1f))
         }
         if (s.pendingTrips > 0) {
-            Text(
+            IconText(
                 "🚕 ${s.pendingTrips} em andamento · soma no lucro ao finalizar",
                 style = MaterialTheme.typography.bodySmall,
             )

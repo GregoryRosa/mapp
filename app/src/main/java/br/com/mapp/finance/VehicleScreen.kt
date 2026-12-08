@@ -22,7 +22,6 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -86,6 +85,8 @@ import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlin.math.roundToLong
+import br.com.mapp.ui.GlassSurface
+import br.com.mapp.ui.IconText
 
 /** Linha em edição de um custo extra. [key] só identifica a linha na tela. */
 private data class ExtraRow(val key: Int, val name: String, val value: String, val unit: CostUnit)
@@ -518,7 +519,7 @@ private fun VehicleForm(
             showGross = hasFixedRows,
         )
 
-        Card(Modifier.fillMaxWidth()) {
+        GlassSurface(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Custo por km (desgaste)", style = MaterialTheme.typography.labelLarge)
                 if (config == null) {
@@ -595,7 +596,7 @@ private fun VehicleForm(
             }
         }
 
-        Text(
+        IconText(
             when {
                 config == null -> "⚠️ Corrija os campos para salvar."
                 config == saved -> "✓ Salvo — já vale para as ofertas, a jornada e os totais do dia."
@@ -840,7 +841,7 @@ private fun KmBaseCard(
     needGross: Boolean,
     showGross: Boolean,
 ) {
-    Card(Modifier.fillMaxWidth()) {
+    GlassSurface(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(if (showGross) "Km e faturamento no mês" else "Km rodados no mês", style = MaterialTheme.typography.labelLarge)
             Text(

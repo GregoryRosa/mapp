@@ -27,7 +27,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -139,7 +138,7 @@ internal fun CardFiltersTab() {
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (filters.isEmpty()) {
-                    Card(Modifier.fillMaxWidth()) {
+                    GlassSurface(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("Nenhum filtro ainda", fontWeight = FontWeight.SemiBold)
                             Text(
@@ -197,7 +196,7 @@ private fun FilterRow(
     onToggle: (Boolean) -> Unit,
     onMove: (Int) -> Unit,
 ) {
-    Card(Modifier.fillMaxWidth().clickable(onClick = onEdit)) {
+    GlassSurface(Modifier.fillMaxWidth().clickable(onClick = onEdit)) {
         Row(
             Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -373,7 +372,7 @@ private fun FilterEditor(
                 }
             }
 
-            Card(Modifier.fillMaxWidth()) {
+            GlassSurface(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     ToggleRow(
                         "Borda do Card na cor",
@@ -462,7 +461,7 @@ private fun ColorSwatch(color: Int, selected: Boolean, onClick: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         if (selected) {
-            Text(
+            IconText(
                 "✓",
                 color = if (CardFilters.darkText(color)) Color(0xFF212121) else Color.White,
                 fontWeight = FontWeight.Bold,

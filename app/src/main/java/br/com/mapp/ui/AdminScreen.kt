@@ -65,7 +65,7 @@ fun AdminScreen(onBack: () -> Unit) {
             title = "Chamado · " + SupportRules.label(current.status),
             subject = listOfNotNull(
                 current.subject,
-                current.screen.takeIf { it.isNotBlank() }?.let { "📍 Aberto em: $it" },
+                current.screen.takeIf { it.isNotBlank() }?.let { "Aberto em: $it" },
                 current.device.takeIf { it.isNotBlank() },
             ).joinToString("\n"),
             ticketId = current.id,
@@ -194,7 +194,7 @@ private fun OwnerLogin() {
         )
         error?.let {
             Spacer(Modifier.height(8.dp))
-            Text("⚠️ $it", style = MaterialTheme.typography.bodySmall, color = MappColors.Warn)
+            IconText("⚠️ $it", style = MaterialTheme.typography.bodySmall, color = MappColors.Warn)
         }
         Spacer(Modifier.height(12.dp))
         GradientButton(if (busy) "Entrando…" else "Entrar", trailing = "") {

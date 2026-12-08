@@ -65,10 +65,10 @@ import kotlin.math.sin
  * segurar 3 s parado (no "M" ou no ✕ do menu) = desliga o copiloto (anel vermelho enche).
  * A engrenagem do menu abre os **ajustes do próprio botão**: cores do fundo, do "M", do anel de
  * dentro (status) e do anel de fora (meta), velocidade do giro, som da meta batida, o aviso de
- * corrida iniciada (som e faíscas) e tamanho do botão e dos números em volta dele. No topo desse
- * painel fica **Corrida em andamento**, para encerrar à mão a corrida que o copiloto ainda vê aberta
- * (✓ finalizada, ✕ não aconteceu — o caso do +1 tocado sem querer no Card).
- * O 📋 abre as **Atividades**: corrida atual e próxima, com os dados da notificação da corrida aceita.
+ * corrida iniciada (som e faíscas) e tamanho do botão e dos números em volta dele.
+ * O 📋 abre as **Atividades**: no topo, **Corrida em andamento** (tarefa 11, 08/12/2026 — antes ficava
+ * nos ajustes do botão), para encerrar à mão a corrida que o copiloto ainda vê aberta (✓ finalizada,
+ * ✕ não aconteceu); embaixo, corrida atual e próxima, com os dados da notificação da corrida aceita.
  * Só mexe nas configurações do próprio MApp — nunca toca no app de corrida.
  */
 class QuickBubbleView(
@@ -89,7 +89,7 @@ class QuickBubbleView(
         /** Corrida atual e próxima (menu Atividades). */
         fun activities(): RideActivities
 
-        /** Corridas que o copiloto vê em andamento (seção "Corrida em andamento" do painel ⚙). */
+        /** Corridas que o copiloto vê em andamento (seção "Corrida em andamento" das Atividades). */
         fun rideState(): ManualRide.State
 
         /** ✓ à mão: a corrida aberta mais antiga terminou (entra no ganho/lucro). */
@@ -445,7 +445,7 @@ class QuickBubbleView(
         addView(cancelMaxLabel, fullWidth(10))
         addView(cancelMaxBar, fullWidth(2))
         addView(text(11f, color = SECONDARY).apply {
-            text = "Aceitação = das últimas 100 ofertas exclusivas da Uber (com o selo \"Exclusivo\" no cartão), quantas " +
+            text = "Aceitação = das últimas 100 ofertas exclusivas da Uber (com o selo \"Exclusivo\" no Card), quantas " +
                 "você aceitou (recusar ou deixar expirar conta contra; oferta sem o selo e Radar de viagens não contam). Cancelamento = das últimas 100 aceitas, quantas foram canceladas " +
                 "depois do aceite (cancelamento do passageiro fica entre as aceitas sem contar). Para ficar igual ao " +
                 "app da Uber, abra na Uber a página de detalhes de cada taxa (Menu → sua foto → toque na taxa): o MApp " +
@@ -481,11 +481,11 @@ class QuickBubbleView(
     /** 2 toques para encerrar: o 1º pede "Confirmar?" (ninguém encerra corrida sem querer). */
     private val finishConfirm: Confirm = Confirm(finishRideButton, "✓ Finalizada") {
         actions.finishRide()
-        bindRideState()
+        refreshActivities()
     }
     private val cancelConfirm: Confirm = Confirm(cancelRideButton, "✕ Não aconteceu") {
         actions.cancelRide()
-        bindRideState()
+        refreshActivities()
     }
 
     private val tripBox = section("CORRIDA EM ANDAMENTO").apply {
@@ -493,8 +493,8 @@ class QuickBubbleView(
         addView(rideStateHint, fullWidth(2))
         addView(row(finishRideButton, cancelRideButton, labelWeight = false), fullWidth(8))
         addView(text(11f, color = SECONDARY).apply {
-            text = "✓ soma o valor no ganho e no lucro do dia. ✕ tira a corrida da jornada — use quando a corrida " +
-                "não aconteceu. Toque duas vezes para confirmar."
+            text = "Para quando o MApp não viu o fim da corrida. ✓ soma o valor no ganho e no lucro do dia. " +
+                "✕ tira a corrida da jornada — use quando ela não aconteceu. Toque duas vezes para confirmar."
         }, fullWidth(6))
     }
 
@@ -596,7 +596,6 @@ class QuickBubbleView(
         setPadding(dp(12), dp(10), dp(12), dp(10))
 
         addView(text(12f, color = SECONDARY).apply { text = "MApp ${ReaderStatus.versionOf(context)} · AJUSTES DO BOTÃO" })
-        addView(tripBox, fullWidth(8))
         addView(previewRow, fullWidth(8))
         addView(valueBox, fullWidth(8))
         addView(ratesBox, fullWidth(8))
@@ -679,6 +678,8 @@ class QuickBubbleView(
         }
         elevation = dp(8).toFloat()
         isVerticalScrollBarEnabled = true
+        // Corrida em andamento no topo das Atividades (tarefa 11), logo abaixo do título.
+        activities.root.addView(tripBox, 1, fullWidth(8))
         addView(activities.root, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         // Toque fora fecha (o toque na tela cheia do mapa/foto não conta: ela volta para cá).
         setOnTouchListener { _, e ->
@@ -813,11 +814,11 @@ class QuickBubbleView(
         refreshRideState()
     }
 
-    /** Painel aberto: a seção "Corrida em andamento" acompanha a jornada e o acompanhamento do aceite. */
+    /** Atividades abertas: a seção "Corrida em andamento" acompanha a jornada e o acompanhamento do aceite. */
     private fun refreshRideState() {
-        if (!panelAttached) return
+        if (!activitiesAttached) return
         bindRideState()
-        remeasurePanel()
+        remeasureActivities()
     }
 
     private var rideOpen = false
@@ -834,6 +835,7 @@ class QuickBubbleView(
     /** Corridas mudaram (aceita, terminou, endereço localizado): atualiza o menu Atividades aberto. */
     fun refreshActivities() {
         if (!activitiesAttached) return
+        bindRideState()
         activities.bind(actions.activities(), activitiesParams.width)
         remeasureActivities()
     }
@@ -1034,10 +1036,6 @@ class QuickBubbleView(
         closeActivities()
         confirmReset = false
         resetButton.text = "Restaurar padrão"
-        finishConfirm.reset()
-        cancelConfirm.reset()
-        rideState = null
-        bindRideState()
         bindBars()
         bindRates()
         showStyle(style)
@@ -1081,6 +1079,10 @@ class QuickBubbleView(
         activitiesParams.width = width
         val bubbleOnRight = bubbleParams.x + sizePx / 2 > dm.widthPixels / 2
         activitiesParams.x = if (bubbleOnRight) max(0, bubbleParams.x - width - dp(8)) else bubbleParams.x + sizePx + dp(8)
+        finishConfirm.reset()
+        cancelConfirm.reset()
+        rideState = null
+        bindRideState()
         activities.bind(actions.activities(), width)
         measureActivities()
         try {

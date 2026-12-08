@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -37,6 +36,7 @@ import br.com.mapp.ui.Part
 import br.com.mapp.ui.WITHOUT_TRIP
 import br.com.mapp.ui.WITH_TRIP
 import br.com.mapp.ui.categoryColors
+import br.com.mapp.ui.GlassSurface
 
 private enum class ReportRange(val label: String) {
     LAST_7("7 dias"),
@@ -244,7 +244,7 @@ private fun ClosedWeekCard(p: Period, t: PeriodTotals) {
 
 @Composable
 private fun ChartCard(content: @Composable () -> Unit) {
-    Card(Modifier.fillMaxWidth()) {
+    GlassSurface(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) { content() }
     }
 }

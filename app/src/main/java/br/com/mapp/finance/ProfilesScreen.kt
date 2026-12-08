@@ -43,7 +43,6 @@ import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
@@ -104,6 +103,7 @@ import br.com.mapp.ui.MappColors
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import br.com.mapp.ui.GlassSurface
 
 @Composable
 fun ProfilesScreen(onBack: () -> Unit) {
@@ -132,7 +132,7 @@ fun ProfilesScreen(onBack: () -> Unit) {
         ) {
             item {
                 Text(
-                    "O perfil ativo define o semáforo das ofertas. Campos em branco desligam o critério.",
+                    "O perfil ativo define o semáforo das ofertas. Toque no ícone de um critério para ligar ou desligar: desligado, ele não conta no semáforo.",
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
@@ -197,7 +197,7 @@ private fun describe(p: FilterProfile): String = FilterCriterion.entries.mapNotN
 
 @Composable
 private fun ProfileCard(profile: FilterProfile, onActivate: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
-    Card(Modifier.fillMaxWidth().clickable(onClick = onActivate)) {
+    GlassSurface(Modifier.fillMaxWidth().clickable(onClick = onActivate)) {
         Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             RadioButton(selected = profile.active, onClick = onActivate)
             Column(Modifier.weight(1f)) {

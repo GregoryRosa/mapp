@@ -59,7 +59,12 @@ object MappColors {
     val Glass = Color(0x2E5EE6D8)
     val GlassDark = Color(0x8C0B1A21)
     val Border = Color(0x4D7FD8EA)
-    val Profit = Color(0xFF7CF0A8)
+    /**
+     * **O verde do app** (tarefa 18, 08/12/2026): um só, o do "bom" do semáforo — lucro positivo, meta
+     * batida, tudo certo. O verde-água ([Teal]) é a cor da marca, não quer dizer "bom".
+     */
+    val Green = Color(0xFF4CAF50)
+    val Profit = Green
     val Loss = Color(0xFFFF8A94)
     val Warn = Color(0xFFFFC56B)
 
@@ -226,6 +231,23 @@ fun GlassCard(
             .border(1.dp, Brush.linearGradient(listOf(MappColors.Border, Color(0x22B59CFF))), shape)
             .let { if (onClick != null) it.clickable(onClick = onClick) else it }
             .padding(padding),
+        content = content,
+    )
+}
+
+/**
+ * Cartão de vidro com a forma de chamar do `Card` do Material (sem padding próprio): **todas as telas**
+ * usam o mesmo vidro do [GlassCard] (tarefa 18). Forma = `shapes.medium`, a mesma do `CardDefaults.shape`.
+ */
+@Composable
+fun GlassSurface(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    val shape = MaterialTheme.shapes.medium
+    Column(
+        modifier
+            .clip(shape)
+            .background(MappColors.GlassDark)
+            .background(Brush.linearGradient(listOf(Color(0x241F4A55), Color(0x1A2A2050))))
+            .border(1.dp, Brush.linearGradient(listOf(MappColors.Border, Color(0x22B59CFF))), shape),
         content = content,
     )
 }
