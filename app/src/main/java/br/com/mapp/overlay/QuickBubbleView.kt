@@ -493,8 +493,8 @@ class QuickBubbleView(
         addView(rideStateHint, fullWidth(2))
         addView(row(finishRideButton, cancelRideButton, labelWeight = false), fullWidth(8))
         addView(text(11f, color = SECONDARY).apply {
-            text = "✓ soma o valor no ganho e no lucro do dia. ✕ tira a corrida da jornada — use quando o +1 " +
-                "foi sem querer ou a corrida não aconteceu. Toque duas vezes para confirmar."
+            text = "✓ soma o valor no ganho e no lucro do dia. ✕ tira a corrida da jornada — use quando a corrida " +
+                "não aconteceu. Toque duas vezes para confirmar."
         }, fullWidth(6))
     }
 

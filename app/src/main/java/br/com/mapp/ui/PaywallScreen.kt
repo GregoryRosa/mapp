@@ -40,7 +40,7 @@ import br.com.mapp.reader.ReaderStatus
  * cobrança) e o dono consegue entrar no painel.
  */
 @Composable
-fun PaywallScreen(access: Access, entitlement: Entitlement, onSupport: () -> Unit, onAdmin: () -> Unit) {
+fun PaywallScreen(access: Access, entitlement: Entitlement, onSupport: () -> Unit) {
     val ctx = LocalContext.current
     val offer by PlayBilling.offer.collectAsStateWithLifecycle()
     val problem by PlayBilling.problem.collectAsStateWithLifecycle()
@@ -137,10 +137,8 @@ fun PaywallScreen(access: Access, entitlement: Entitlement, onSupport: () -> Uni
             color = MappColors.TextDim,
         )
 
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            TextButton(onClick = onSupport) { Text("Falar com o suporte", color = MappColors.Teal) }
-            TextButton(onClick = onAdmin) { Text("Sou o suporte", color = MappColors.TextDim) }
-        }
+        // "Sou o suporte" saiu daqui (tarefa 17): o dono entra pelo Suporte → Painel.
+        TextButton(onClick = onSupport) { Text("Falar com o suporte", color = MappColors.Teal) }
         TextButton(onClick = { openUrl(ctx, MappConfig.PRIVACY_URL) }) {
             Text("Política de privacidade", color = MappColors.TextDim)
         }

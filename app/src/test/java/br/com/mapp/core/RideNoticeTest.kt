@@ -1,10 +1,12 @@
 package br.com.mapp.core
 
+import br.com.mapp.core.card.SignalMark
 import br.com.mapp.core.engine.OfferEvaluator
 import br.com.mapp.core.model.FilterProfile
 import br.com.mapp.core.model.GeoPoint
 import br.com.mapp.core.model.Platform
 import br.com.mapp.core.model.RawOffer
+import br.com.mapp.core.model.Signal
 import br.com.mapp.core.model.VehicleCostConfig
 import br.com.mapp.core.model.Zone
 import br.com.mapp.core.model.ZoneType
@@ -48,14 +50,14 @@ class RideNoticeTest {
     @Test fun fechada_mostra_tipo_valor_e_busca_viagem() {
         val offer = OfferEvaluator.evaluate(raw, profile, cost, pickup = pickup, dropoff = dropoff)
         val n = RideNotices.of(offer, "UberX", "caio", acceptedAt, sp)
-        assertEquals("🟢 Corrida aceita · UberX · R$ 15,40", n.title)
+        assertEquals("✅ Corrida aceita · UberX · R$ 15,40", n.title)
         assertEquals("Busca 1,6 km · 4 min → Viagem 5,2 km · 12 min", n.summary)
     }
 
     @Test fun corrida_com_parada_fica_roxa() {
         val comParada = OfferEvaluator.evaluate(raw.copy(stopCount = 1), profile, cost, pickup = pickup, dropoff = dropoff)
         val n = RideNotices.of(comParada, "UberX", "caio", acceptedAt, sp)
-        assertEquals("🟣 Corrida aceita · UberX · R$ 15,40", n.title)
+        assertEquals("🟣${SignalMark.emoji(comParada.signal)} Corrida aceita · UberX · R$ 15,40", n.title)
         assertTrue(n.hasStops)
         assertFalse(RideNotices.of(OfferEvaluator.evaluate(raw, profile, cost), "UberX", "caio", acceptedAt, sp).hasStops)
     }
@@ -88,7 +90,7 @@ class RideNoticeTest {
         val demanda = Zone(name = "Shopping", type = ZoneType.HIGH_DEMAND, polygon = around(pickup))
         val offer = OfferEvaluator.evaluate(raw, profile, cost, listOf(demanda, centro), pickup, dropoff)
         val n = RideNotices.of(offer, "UberX", "caio", acceptedAt, sp)
-        assertTrue(n.title.startsWith("🔴 "))
+        assertTrue(n.title.startsWith("❌ "))
         assertEquals(RideNotices.MAX_DETAILS, n.details.size)
         assertEquals(
             "⚠ Destino: Zona perigosa (Centro) · ● Coleta: Alta demanda (Shopping) · Passageiro: Caio · ★ 4,92",
@@ -133,7 +135,7 @@ class RideNoticeTest {
             showMap = false,
         )
         val n = RideNotices.of(offer, "UberX", null, acceptedAt, sp, points = RidePoints(here, null, null), layout = layout)
-        assertEquals("🟢 R$ 15,40 · R$ 2,26/km", n.title)
+        assertEquals("✅ R$ 15,40 · R$ 2,26/km", n.title)
         assertEquals("Total 6,8 km · 16 min · Chegada ~14:32", n.summary)
         // Linhas vazias não ocupam espaço; 10,64 ÷ 16 min × 60 = 39,90/h.
         assertEquals(listOf("B · Av. Paulista, 1000", "Lucro R$ 10,64 · Lucro/h R$ 39,90"), n.details)
@@ -146,7 +148,7 @@ class RideNoticeTest {
         val offer = OfferEvaluator.evaluate(raw, profile, cost)
         val vazio = NoticeLayout(emptyMap(), headline = false)
         val n = RideNotices.of(offer, null, null, acceptedAt, sp, layout = vazio)
-        assertEquals("🟢 Corrida aceita", n.title)
+        assertEquals("✅ Corrida aceita", n.title)
         assertEquals("", n.summary)
         assertTrue(n.details.isEmpty())
     }
@@ -192,5 +194,13 @@ class RideNoticeTest {
         assertEquals(pickup.lon, one.centerLon, 1e-12)
 
         assertNull(RideNotices.frame(emptyList()))
+    }
+
+    @Test
+    fun semaforo_tem_simbolo_alem_da_cor() {
+        // Tarefa 9 (daltonismo): cada cor com uma forma diferente, no Card e na notificação.
+        assertEquals(listOf("✓", "!", "✕"), listOf(Signal.GREEN, Signal.YELLOW, Signal.RED).map(SignalMark::symbol))
+        assertEquals(listOf("✅", "⚠️", "❌"), listOf(Signal.GREEN, Signal.YELLOW, Signal.RED).map(SignalMark::emoji))
+        assertEquals(3, Signal.entries.map(SignalMark::symbol).toSet().size)
     }
 }

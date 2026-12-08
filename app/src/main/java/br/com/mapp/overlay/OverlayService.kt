@@ -534,7 +534,6 @@ class OverlayService : LifecycleService() {
         lifecycleScope.launch {
             ShiftTracker.current(this@OverlayService).collect {
                 pushShift()
-                refreshCountButton()
                 refreshFixedCosts(it)
             }
         }
@@ -1005,7 +1004,6 @@ class OverlayService : LifecycleService() {
         countedOffer = offer
         // +1 tocado com a corrida já terminada: não manda a notificação da rota.
         markAccepted(offer, true, notify = !alreadyFinished)
-        refreshCountButton()
         pushShift()
         val label = offerLabel(raw).removeSuffix(" ✓ contada")
         tripToast(
@@ -1128,7 +1126,7 @@ class OverlayService : LifecycleService() {
                     countOffer(offer, auto = true)
                 } else if (match.newRide && lastOffer?.raw?.key() != countedKey) {
                     tripToast(
-                        if (event.stage == TripStage.ACCEPTED) "Vi corrida aceita, mas não li a oferta dela: toque +1 no Card se for o caso"
+                        if (event.stage == TripStage.ACCEPTED) "Vi corrida aceita, mas não li a oferta dela: marque em Ofertas → Todas se for o caso"
                         else "Vi passageiro a bordo, mas não li a oferta dela: marque em Ofertas → Todas se for o caso",
                     )
                 }
@@ -1217,7 +1215,6 @@ class OverlayService : LifecycleService() {
         }
         acceptedSinceFinish = false
         saveTripMemory(force = true)
-        refreshCountButton()
         pushShift()
         TripLog.add(this, "Painel: corrida fora da jornada ${if (finished) "finalizada" else "tirada"} à mão")
         tripToast(
@@ -1249,7 +1246,6 @@ class OverlayService : LifecycleService() {
         countedOffer = null
         countedKey = null
         acceptedSinceFinish = false
-        refreshCountButton()
         val money = ShiftMath.money(pending.price)
         tripToast(
             when {
@@ -1365,7 +1361,6 @@ class OverlayService : LifecycleService() {
             markAccepted(offer, true)
         }
         acceptedSinceFinish = true
-        refreshCountButton()
         pushShift()
         ratesNudge.value++
         TripLog.add(this, "↶ $label não foi cancelada ($why): corrida de volta")
@@ -1444,18 +1439,6 @@ class OverlayService : LifecycleService() {
                 Log.w(TAG, "Falha ao marcar oferta aceita", e)
             }
         }
-    }
-
-    private fun refreshCountButton() {
-        val c = card ?: return
-        val shown = lastOffer?.raw?.key()
-        c.setCountState(
-            when {
-                ShiftTracker.current(this).value == null -> OfferCardView.CountState.HIDDEN
-                shown != null && shown == countedKey -> OfferCardView.CountState.DONE
-                else -> OfferCardView.CountState.READY
-            },
-        )
     }
 
     /**
@@ -1626,7 +1609,6 @@ class OverlayService : LifecycleService() {
             Log.w(TAG, "Sem leitor nem permissão de sobreposição; cartão não exibido")
             return
         }
-        refreshCountButton()
         c.show(offer, activeProfile, location?.lastKnown, zones)
     }
 
@@ -1677,7 +1659,6 @@ class OverlayService : LifecycleService() {
         val offer = OfferBus.evaluated.value ?: return
         if (offer.raw.key() == dismissedKey) return
         val c = createCard() ?: return
-        refreshCountButton()
         c.show(offer, activeProfile, location?.lastKnown, zones)
     }
 
@@ -1689,7 +1670,6 @@ class OverlayService : LifecycleService() {
                 dismissedKey = shownKey
                 card?.dismiss()
             },
-            onCount = { countOffer(lastOffer) },
         ).also { card = it }
     }
 
