@@ -1,12 +1,14 @@
 package br.com.mapp.reader.parser
 
+import br.com.mapp.core.model.Platform
 import br.com.mapp.core.model.TripEvent
 import br.com.mapp.core.model.TripStage
 import br.com.mapp.core.shift.TripMatcher
 
 /**
- * Reconhece as telas DEPOIS da oferta: corrida aceita (indo buscar), passageiro a bordo e corrida
- * finalizada — com o primeiro nome do passageiro quando a tela mostra. Função pura, testável na JVM.
+ * Reconhece as telas DEPOIS da oferta: corrida aceita (indo buscar), passageiro a bordo, corrida
+ * finalizada, corrida cancelada pelo passageiro e tela inicial — com o primeiro nome do passageiro
+ * quando a tela mostra. Função pura, testável na JVM.
  * Compara sem acento e sem maiúsculas; o OCR às vezes cola as palavras ("Comofoiaviagem?",
  * "EncontrocomCaio").
  */
@@ -18,8 +20,28 @@ object TripScreens {
     private val accepted = listOf(
         "encontrocom", "acaminhodopassageiro", "buscarpassageiro", "iniciarviagem", "iniciarcorrida",
     )
-    /** Tela inicial sem corrida (Uber: "Procurando viagens"). */
-    private val idle = listOf("procurandoviagens", "voceestaoffline")
+    /**
+     * Tela inicial sem corrida (Uber: "Procurando viagens"). O dono lembra de "procurando/pesquisando
+     * corrida" (07/12/2026): as variações valem ("viage" pega viagem e viagens; "corrida", corridas).
+     * "Procurando a próxima viagem" (fila) não casa — a palavra do meio quebra a sequência.
+     */
+    private val idle = listOf(
+        "procurandoviage", "procurandocorrida", "pesquisandoviage", "pesquisandocorrida",
+        "buscandoviage", "buscandocorrida", "encontrandoviage", "voceestaoffline",
+        "findingtrips", "lookingfortrips", "searchingfortrips",
+    )
+
+    /**
+     * Aviso de corrida cancelada pelo **passageiro** (pedido do dono, 07/12/2026: "quando é o usuário
+     * que cancela, aparece uma mensagem na tela"). Singular de propósito: a página das taxas da Uber
+     * tem "Viagens canceladas" (plural) e não é aviso.
+     */
+    private val cancelled = listOf(
+        "viagemcancelada", "corridacancelada", "cancelouaviagem", "cancelouacorrida",
+        "usuariocancelou", "passageirocancelou", "passageiracancelou", "clientecancelou",
+        "canceladapelousuario", "canceladapelopassageiro", "canceladapelopassageira",
+        "tripcanceled", "tripcancelled", "ridercanceled", "ridercancelled",
+    )
 
     /** "Encontro com Caio Augusto" → caio (indo buscar). */
     private val pickupName = Regex("""encontro\s*com\b\s*([a-z]*)""")
@@ -39,6 +61,8 @@ object TripScreens {
         val folded = lines.map { ParseUtils.fold(it) }
         val keys = folded.map { line -> line.filter { it.isLetterOrDigit() } }
         if (keys.any { k -> finished.any { k.contains(it) } }) return TripEvent(TripStage.FINISHED)
+        // O aviso aparece por cima da tela da busca ("Encontro com <nome>" ainda atrás): ganha dela.
+        if (keys.any { k -> cancelled.any { k.contains(it) } }) return TripEvent(TripStage.CANCELLED)
         nameAfter(folded, pickupName)?.let {
             return TripEvent(TripStage.ACCEPTED, it.ifEmpty { null }, screenKm(lines, folded.indexOfFirst(pickupName::containsMatchIn)))
         }
@@ -95,11 +119,18 @@ object TripScreens {
  *   Waze por cima) vale assim mesmo. Nome diferente na MESMA etapa continua precisando de 2 leituras.
  * - tela inicial ([TripStage.IDLE]) precisa de 2 leituras e, vista sem parar, é avisada de novo a
  *   cada [idleRepeatMs] (fecha corrida que só pôde ser decidida depois).
+ * - **tela inicial parada** (pedido do dono, 07/12/2026: cancelar a corrida só era visto na corrida
+ *   seguinte): lida em [steadyReads]+ leituras seguidas por [steadyMs]+, sem nenhuma outra leitura no
+ *   meio (outra tela da Uber, oferta, app de corrida fora da frente), é avisada na hora com
+ *   [TripEvent.steady] — a Uber voltou a procurar viagens. Passar rápido por ela (abrir o perfil para
+ *   ver as taxas) não fica parado.
  */
 class TripStageTracker(
     private val holdMs: Long = 20_000L,
     private val confirm: Int = 2,
     private val idleRepeatMs: Long = 30_000L,
+    private val steadyMs: Long = IDLE_STEADY_MS,
+    private val steadyReads: Int = IDLE_STEADY_READS,
 ) {
     private var current: TripEvent? = null
     private var lastSeenAt = 0L
@@ -107,6 +138,12 @@ class TripStageTracker(
     private var pending: TripEvent? = null
     private var pendingHits = 0
     private var pendingAt = 0L
+
+    /** Sequência de leituras seguidas da tela inicial: desde quando, quantas, de que app e se já avisou parada. */
+    private var idleRunFrom = 0L
+    private var idleRunReads = 0
+    private var idleRunPlatform: Platform? = null
+    private var steadySent = false
 
     /** Há etapa lida uma vez esperando confirmação (vale ler a tela de novo logo). */
     val hasPending: Boolean get() = pending != null
@@ -120,6 +157,7 @@ class TripStageTracker(
      */
     fun read(event: TripEvent?, now: Long): List<TripEvent> {
         val out = ArrayList<TripEvent>(2)
+        val steady = idleRun(event, now)
         val p = pending
         if (p != null && (event == null || !same(event, p))) {
             // A pendente não se repetiu: se era troca de etapa, a tela passou rápido — vale assim.
@@ -130,9 +168,14 @@ class TripStageTracker(
         val cur = active(now)
         if (cur != null && matches(event, cur)) {
             lastSeenAt = now
-            if (cur.stage == TripStage.IDLE && now - publishedAt >= idleRepeatMs) {
-                publishedAt = now
-                out += cur
+            if (cur.stage == TripStage.IDLE) {
+                // Parada agora: avisa na hora (uma vez por sequência); senão, repete a cada [idleRepeatMs].
+                val firstSteady = steady && !steadySent
+                if (firstSteady || now - publishedAt >= idleRepeatMs) {
+                    if (steady) steadySent = true
+                    publishedAt = now
+                    out += cur.copy(steady = steady, platform = event.platform ?: cur.platform)
+                }
             }
             return out
         }
@@ -148,7 +191,9 @@ class TripStageTracker(
         if (pendingHits >= needed) {
             val confirmed = pending!!
             pending = null
-            emit(confirmed, now, out)
+            val isSteady = steady && confirmed.stage == TripStage.IDLE
+            if (isSteady) steadySent = true
+            emit(confirmed.copy(steady = isSteady), now, out)
         }
         return out
     }
@@ -156,6 +201,28 @@ class TripStageTracker(
     fun reset() {
         current = null
         pending = null
+        idleRunReads = 0
+        steadySent = false
+    }
+
+    /**
+     * Conta a sequência de leituras da tela inicial. Qualquer outra leitura (outra etapa, ou null =
+     * a imagem viu outra coisa / o app de corrida saiu da frente) quebra a sequência. true = parada.
+     */
+    private fun idleRun(event: TripEvent?, now: Long): Boolean {
+        if (event?.stage != TripStage.IDLE) {
+            idleRunReads = 0
+            steadySent = false
+            return false
+        }
+        if (idleRunReads == 0 || event.platform != idleRunPlatform) {
+            idleRunFrom = now
+            idleRunReads = 0
+            idleRunPlatform = event.platform
+            steadySent = false
+        }
+        idleRunReads++
+        return idleRunReads >= steadyReads && now - idleRunFrom >= steadyMs
     }
 
     private fun active(now: Long): TripEvent? = current?.takeIf { now - lastSeenAt <= holdMs }
@@ -179,4 +246,15 @@ class TripStageTracker(
             read.passenger == null ||
                 (known.passenger != null && TripMatcher.sameName(read.passenger, known.passenger))
             )
+
+    companion object {
+        /**
+         * Tela inicial parada: tempo mínimo da sequência. Com a imagem lendo a cada ~1,2 s (ou 4 s, quando
+         * o texto já lê as ofertas) dá ~6–8 s depois de a Uber voltar a procurar.
+         */
+        const val IDLE_STEADY_MS = 6_000L
+
+        /** Tela inicial parada: leituras seguidas mínimas (uma ou duas leituras soltas não bastam). */
+        const val IDLE_STEADY_READS = 3
+    }
 }

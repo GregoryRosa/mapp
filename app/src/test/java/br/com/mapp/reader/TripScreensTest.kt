@@ -138,7 +138,8 @@ class TripScreensTest {
     }
 
     @Test fun tela_inicial_precisa_de_duas_leituras_e_repete() {
-        val t = TripStageTracker(holdMs = 20_000, confirm = 2, idleRepeatMs = 30_000)
+        // Só a repetição (a tela parada, avisada na hora, tem teste próprio).
+        val t = TripStageTracker(holdMs = 20_000, confirm = 2, idleRepeatMs = 30_000, steadyMs = Long.MAX_VALUE)
         assertNull(t.onScreen(idle, 0))
         assertTrue(t.read(null, 500).isEmpty())                     // um quadro só: transição, não vale
         assertNull(t.onScreen(idle, 1_000))
@@ -762,5 +763,167 @@ class TripScreensTest {
         assertEquals(false, r.misreadName)
         assertTrue(r.newRide)
         assertEquals(1, r.finishedUnseen)
+    }
+
+    // ------------------------------------------------------------------ cancelamento na hora (07/12/2026)
+
+    private val cancelled = TripEvent(TripStage.CANCELLED)
+    private val steadyIdle = TripEvent(TripStage.IDLE, steady = true)
+
+    @Test fun le_o_aviso_de_cancelamento_do_passageiro() {
+        assertEquals(cancelled, TripScreens.detect(listOf("Viagem cancelada", "OK")))
+        assertEquals(cancelled, TripScreens.detect(listOf("Corrida cancelada"), fromOcr = true))
+        assertEquals(cancelled, TripScreens.detect(listOf("O usuário cancelou a viagem")))
+        assertEquals(cancelled, TripScreens.detect(listOf("ViagemCancelada"), fromOcr = true))
+        assertEquals(cancelled, TripScreens.detect(listOf("Trip canceled")))
+        // O aviso por cima da tela da busca ganha dela.
+        assertEquals(cancelled, TripScreens.detect(indoBuscar + "Viagem cancelada", fromOcr = true))
+        // Página das taxas da Uber e o botão de cancelar não são aviso.
+        assertNull(TripScreens.detect(listOf("Viagens aceitas", "100", "Viagens canceladas", "6", "Taxa de cancelamento")))
+        assertNull(TripScreens.detect(listOf("Cancelar viagem", "Motivo do cancelamento")))
+    }
+
+    @Test fun tela_inicial_com_outras_palavras() {
+        assertEquals(idle, TripScreens.detect(listOf("Procurando corridas"), fromOcr = true))
+        assertEquals(idle, TripScreens.detect(listOf("Pesquisando viagens..."), fromOcr = true))
+        assertEquals(idle, TripScreens.detect(listOf("Buscando viagens"), fromOcr = true))
+        // Fila no fim da viagem não é a tela inicial.
+        assertNull(TripScreens.detect(listOf("Procurando a próxima viagem"), fromOcr = true))
+    }
+
+    @Test fun tela_inicial_parada_e_avisada_na_hora() {
+        val t = TripStageTracker()
+        val s = 1_000L
+        assertNull(t.onScreen(idle, 0))
+        assertEquals(idle, t.onScreen(idle, 1 * s))                  // 2 leituras: tela inicial
+        assertNull(t.onScreen(idle, 3 * s))
+        assertNull(t.onScreen(idle, 5 * s))                          // 4 leituras, mas só 5 s
+        assertEquals(steadyIdle, t.onScreen(idle, 6 * s))             // parada há 6 s: avisa já
+        assertNull(t.onScreen(idle, 8 * s))                          // uma vez só
+        assertNull(t.onScreen(idle, 20 * s))
+        assertNull(t.onScreen(idle, 30 * s))
+        assertEquals(steadyIdle, t.onScreen(idle, 37 * s))            // depois repete a cada 30 s
+    }
+
+    @Test fun passar_pela_tela_inicial_nao_fica_parada() {
+        // Abrir o perfil da Uber no meio da busca: a tela inicial aparece em leituras soltas.
+        val t = TripStageTracker()
+        val s = 1_000L
+        val out = ArrayList<TripEvent>()
+        for (at in listOf(0L, 1 * s, 2 * s)) out += t.read(idle, at)
+        out += t.read(null, 3 * s)                                   // perfil (outra tela)
+        for (at in listOf(4 * s, 5 * s, 7 * s)) out += t.read(idle, at)
+        out += t.read(null, 8 * s)
+        out += t.read(idle, 9 * s)
+        assertTrue(out.none { it.steady })
+        // Leitura a cada 4 s (texto já lê as ofertas): 3 leituras em 8 s = parada.
+        val slow = TripStageTracker()
+        assertTrue(slow.read(idle, 0).isEmpty())
+        assertFalse(slow.read(idle, 4 * s).single().steady)
+        assertTrue(slow.read(idle, 8 * s).single().steady)
+    }
+
+    @Test fun aviso_de_cancelamento_lido_uma_vez_vale() {
+        val t = TripStageTracker()
+        assertNull(t.onScreen(accepted("caio"), 0))
+        assertEquals(accepted("caio"), t.onScreen(accepted("caio"), 1_000))
+        assertNull(t.onScreen(cancelled, 5_000))
+        // O aviso sumiu na leitura seguinte (a Uber voltou para a tela inicial): vale assim mesmo.
+        assertEquals(listOf(cancelled), t.read(idle, 6_000))
+    }
+
+    @Test fun motorista_cancelou_a_busca_fecha_na_hora() {
+        val m = TripMatcher<String>()
+        m.offerSeen("caio", 0, expectedMs = 25 * min)
+        m.onStage(accepted("caio"), 10_000); m.markCounted("caio")
+        // Cancelou 2 min depois: a Uber voltou a procurar e ficou lá.
+        assertFalse(m.onStage(idle, 2 * min).cancelledPickup)                 // 1ª leitura: ainda espera
+        val r = m.onStage(steadyIdle, 2 * min + 6_000)
+        assertTrue(r.cancelledPickup)
+        assertFalse(r.riderCancelled)
+        assertEquals(0, r.finishedUnseen)
+        assertEquals(0, m.openRides)
+        // Aceitou e cancelou logo em seguida: fecha também, só não nos primeiros segundos.
+        val n = TripMatcher<String>()
+        n.offerSeen("bia", 0, expectedMs = 25 * min)
+        n.onStage(accepted("bia"), 1_000); n.markCounted("bia")
+        assertFalse(n.onStage(steadyIdle, 10_000).cancelledPickup)
+        assertTrue(n.onStage(steadyIdle, 40_000).cancelledPickup)
+    }
+
+    @Test fun tela_inicial_parada_com_passageiro_a_bordo_finaliza() {
+        val m = TripMatcher<String>()
+        m.offerSeen("ana", 0, expectedMs = 20 * min)
+        m.onStage(accepted("ana"), 10_000); m.markCounted("ana")
+        m.onStage(onTrip("ana"), 5 * min)
+        val r = m.onStage(steadyIdle, 22 * min)                              // fim não lido (Waze na frente)
+        assertEquals(1, r.finishedUnseen)
+        assertFalse(r.cancelledPickup)
+        assertEquals(0, m.openRides)
+    }
+
+    @Test fun passageiro_cancelou_pelo_aviso_fecha_na_hora() {
+        val m = TripMatcher<String>()
+        m.offerSeen("caio", 0, expectedMs = 25 * min)
+        m.onStage(accepted("caio"), 10_000); m.markCounted("caio")
+        val r = m.onStage(cancelled, 40_000)
+        assertTrue(r.cancelledPickup)
+        assertTrue(r.riderCancelled)
+        assertEquals(0, m.openRides)
+        // A tela da busca ainda aparecendo atrás do aviso não é corrida nova nem volta.
+        val again = m.onStage(accepted("caio"), 42_000)
+        assertFalse(again.newRide)
+        assertFalse(again.reopened)
+        assertEquals(0, m.openRides)
+        // Depois a tela inicial parada não fecha mais nada.
+        val idleAfter = m.onStage(steadyIdle, 60_000)
+        assertFalse(idleAfter.cancelledPickup)
+        // Passageiro pediu de novo e o motorista aceitou: corrida nova, contada.
+        m.offerSeen("caio2", 3 * min)
+        assertEquals("caio2", m.onStage(accepted("caio"), 3 * min + 20_000).count)
+    }
+
+    @Test fun aviso_de_cancelamento_com_passageiro_a_bordo_tira_a_corrida_da_fila() {
+        val m = TripMatcher<String>()
+        m.offerSeen("ana", 0, expectedMs = 20 * min)
+        m.onStage(accepted("ana"), 10_000); m.markCounted("ana")
+        m.onStage(onTrip("ana"), 5 * min)
+        m.offerSeen("bruno", 15 * min)                                       // aceita na fila
+        val r = m.onStage(cancelled, 16 * min)                               // Bruno cancelou
+        assertFalse(r.cancelledPickup)
+        assertEquals(1, m.openRides)                                         // Ana continua
+        assertEquals(0, m.rememberedOffers)
+    }
+
+    @Test fun busca_fechada_pela_tela_inicial_volta_quando_a_tela_dela_volta() {
+        // O motorista ficou parado numa tela com "Procurando viagens" no meio da busca: fecha; a tela da
+        // busca voltou → a corrida volta sozinha.
+        val m = TripMatcher<String>()
+        m.offerSeen("adriana", 0, expectedMs = 25 * min)
+        m.onStage(accepted("adriana"), 1_000); m.markCounted("adriana")
+        assertTrue(m.onStage(steadyIdle, 3 * min).cancelledPickup)
+        val volta = m.onStage(accepted("adriana"), 4 * min)
+        assertTrue(volta.reopened)
+        assertNull(volta.count)
+        assertEquals(1, m.openRides)
+        // Embarque depois: é a mesma corrida.
+        val embarque = m.onStage(onTrip("adriana"), 9 * min)
+        assertTrue(embarque.started)
+        assertFalse(embarque.newRide)
+        // Pelo aviso do passageiro não volta sozinha (o "Não foi cancelada" continua no aviso).
+        val n = TripMatcher<String>()
+        n.offerSeen("bia", 0, expectedMs = 25 * min)
+        n.onStage(accepted("bia"), 1_000); n.markCounted("bia")
+        assertTrue(n.onStage(cancelled, 2 * min).cancelledPickup)
+        assertFalse(n.onStage(accepted("bia"), 2 * min + 30_000).reopened)
+        // Com oferta nova no meio (pode ser o mesmo passageiro pedindo de novo): não volta, é corrida nova.
+        val o = TripMatcher<String>()
+        o.offerSeen("caio", 0, expectedMs = 25 * min)
+        o.onStage(accepted("caio"), 1_000); o.markCounted("caio")
+        assertTrue(o.onStage(steadyIdle, 2 * min).cancelledPickup)
+        o.offerSeen("caio2", 3 * min)
+        val nova = o.onStage(accepted("caio"), 3 * min + 20_000)
+        assertFalse(nova.reopened)
+        assertEquals("caio2", nova.count)
     }
 }

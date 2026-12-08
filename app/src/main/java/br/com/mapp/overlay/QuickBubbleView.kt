@@ -452,7 +452,8 @@ class QuickBubbleView(
                 "lê as contagens (aceitas, recusadas, canceladas e as últimas 10) e conta a partir delas — quando as " +
                 "últimas que ele viu batem com as da Uber, ele sabe até qual sai da conta a cada corrida nova. " +
                 "Quando uma busca é cancelada, o MApp pergunta " +
-                "quem cancelou: só o seu conta (sem resposta em 2 min, conta como seu). Uber Pro: aceitação mínima de " +
+                "quem cancelou: só o seu conta (sem resposta em 2 min, conta como seu). Se a Uber mostrar na tela " +
+                "que a corrida foi cancelada, já fica como do passageiro. Uber Pro: aceitação mínima de " +
                 "20% a 60% conforme a cidade; cancelamento máximo de 10% (15% no Ouro)."
         }, fullWidth(8))
     }
