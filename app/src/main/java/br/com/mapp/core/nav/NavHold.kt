@@ -156,6 +156,16 @@ object NavHold {
      * `geo:…?q=endereço` (mostra o ponto). null = não é link de navegação. Coordenada fora da faixa é
      * ignorada; o resto do link continua valendo.
      */
+    /**
+     * Rota até um ponto escolhido no próprio MApp ("Ir para lá?" do mapa de calor, tarefas 33/39/40):
+     * navegar até lá no app escolhido (Waze: `waze://?ll=…&navigate=yes`; Google Maps: `google.navigation:`).
+     */
+    fun routeTo(lat: Double, lon: Double): NavRequest {
+        val ll = String.format(Locale.ROOT, "%.6f,%.6f", lat, lon)
+        val query = "ll=$ll&navigate=yes"
+        return NavRequest(lat = lat, lon = lon, navigate = true, rawQuery = query, origin = NavApp.WAZE, link = "$SCHEME://?$query")
+    }
+
     fun parse(uri: String?): NavRequest? {
         val text = uri?.trim() ?: return null
         val lower = text.lowercase(Locale.ROOT)
