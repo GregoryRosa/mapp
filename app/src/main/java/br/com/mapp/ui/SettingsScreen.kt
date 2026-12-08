@@ -50,6 +50,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import br.com.mapp.core.copilot.AutoStart
+import br.com.mapp.core.copilot.OnlineState
 import br.com.mapp.core.nav.NavApp
 import br.com.mapp.core.nav.NavHold
 import br.com.mapp.core.nav.NavLinkState
@@ -58,6 +60,7 @@ import br.com.mapp.core.status.PhoneSetup
 import br.com.mapp.core.status.ReaderCheck
 import br.com.mapp.core.status.ReaderProblem
 import br.com.mapp.finance.BackTopBar
+import br.com.mapp.overlay.CopilotAutoStart
 import br.com.mapp.overlay.NavLinkActivity
 import br.com.mapp.overlay.NavRelay
 import br.com.mapp.overlay.OverlayPrefs
@@ -217,17 +220,26 @@ private fun PermList(p: Perms, problem: ReaderProblem, onAsk: () -> Unit, onChan
     }
 }
 
-/** Copiloto automático: Uber aberta e online liga o copiloto sozinho (`overlay/CopilotAutoStart`). */
+/**
+ * Copiloto automático: Uber aberta e online liga o copiloto sozinho (`overlay/CopilotAutoStart`). Embaixo,
+ * o que aconteceu da última vez (`CopilotAutoStart.status`) e, com o automático pausado por ter parado à
+ * mão, *Liberar agora*.
+ */
 @Composable
 private fun AutoStartRow() {
     val ctx = LocalContext.current
     var on by remember { mutableStateOf(OverlayPrefs.isAutoStartOn(ctx)) }
+    val status by CopilotAutoStart.status.collectAsStateWithLifecycle()
+    var snoozedAt by remember { mutableLongStateOf(OverlayPrefs.autoStartSnoozedAt(ctx)) }
+    LaunchedEffect(status) { snoozedAt = OverlayPrefs.autoStartSnoozedAt(ctx) }
+    val paused = on && AutoStart.snoozed(snoozedAt, System.currentTimeMillis(), lastSeenAt = status.onlineAt)
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text("Ligar sozinho com a Uber online", style = MaterialTheme.typography.titleSmall, color = MappColors.Text)
             Text(
-                if (on) "Abriu a Uber em \"Você está online\" (ou ficou online): o copiloto liga sozinho. " +
-                    "Parado à mão, só volta depois de ficar offline e online de novo."
+                if (on) "Abriu a Uber em \"Procurando viagens\" (ou ficou online): o copiloto liga sozinho. " +
+                    "Parado à mão, só volta depois de ficar offline e online de novo, ou de " +
+                    "${AutoStart.AWAY_MS / 60_000} min sem abrir a Uber."
                 else "Desligado: o copiloto só liga pelo botão da tela inicial.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MappColors.TextDim,
@@ -242,7 +254,45 @@ private fun AutoStartRow() {
             },
         )
     }
+    if (!on) return
+    Spacer(Modifier.height(6.dp))
+    Text(
+        autoStartStatusText(status),
+        style = MaterialTheme.typography.bodySmall,
+        color = MappColors.TextDim,
+    )
+    if (paused) {
+        Spacer(Modifier.height(6.dp))
+        IconText(
+            "⏸ Pausado: você parou o copiloto à mão às ${clockOf(snoozedAt)}.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MappColors.Warn,
+        )
+        OutlinedButton(onClick = {
+            CopilotAutoStart.release(ctx)
+            snoozedAt = 0L
+            Toast.makeText(ctx, "Pronto: o copiloto liga sozinho na próxima tela online da Uber", Toast.LENGTH_LONG).show()
+        }) { Text("Liberar agora") }
+    }
 }
+
+/** Última leitura da tela inicial da Uber e o que o automático fez. */
+private fun autoStartStatusText(s: CopilotAutoStart.Status): String {
+    if (s.onlineAt == 0L) {
+        return "Ainda não li a tela inicial da Uber desde que o MApp abriu. Se a Uber está online e nada " +
+            "aparece aqui, o leitor (Acessibilidade) não está conectado — veja em Permissões."
+    }
+    val state = when (s.state) {
+        OnlineState.ONLINE -> "online"
+        OnlineState.OFFLINE -> "offline"
+        null -> "?"
+    }
+    return "Última tela inicial da Uber: $state às ${clockOf(s.onlineAt)}." + (s.note?.let { " $it." } ?: "")
+}
+
+private fun clockOf(at: Long): String =
+    java.time.Instant.ofEpochMilli(at).atZone(java.time.ZoneId.systemDefault())
+        .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
 
 /** Pausa a jornada depois de X minutos offline na Uber (`overlay/OfflineShiftPause`, regras em `core/shift/OfflinePause`). */
 @OptIn(ExperimentalMaterial3Api::class)

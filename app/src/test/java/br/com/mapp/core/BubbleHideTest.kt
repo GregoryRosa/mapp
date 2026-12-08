@@ -33,4 +33,21 @@ class BubbleHideTest {
         c.started()
         assertTrue(c.open.value)
     }
+
+    @Test
+    fun `janela flutuante ou tela dividida nao esconde o M`() {
+        val c = ScreenCounter()
+        // Tela aberta numa janela flutuante (minimizada na bolha do celular): o "M" continua à vista.
+        c.started(windowed = true)
+        assertFalse(c.open.value)
+        // Abriu em tela cheia: esconde.
+        c.windowed(false)
+        assertTrue(c.open.value)
+        // Voltou para a janela flutuante: aparece.
+        c.windowed(true)
+        assertFalse(c.open.value)
+        c.stopped()
+        c.started()
+        assertTrue(c.open.value)
+    }
 }

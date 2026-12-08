@@ -2,6 +2,7 @@ package br.com.mapp.core
 
 import br.com.mapp.core.copilot.AutoStart
 import br.com.mapp.core.copilot.AutoStartAction
+import br.com.mapp.core.copilot.AutoStartWait
 import br.com.mapp.core.copilot.OnlineScreen
 import br.com.mapp.core.copilot.OnlineState
 import br.com.mapp.core.model.Platform
@@ -35,6 +36,18 @@ class AutoStartTest {
         assertEquals(OnlineState.OFFLINE, OnlineScreen.detect(Platform.UBER, listOf("You're offline")))
     }
 
+    @Test fun tela_nova_da_uber_so_com_procurando_viagens() {
+        // Print de 08/12/2026: embaixo só "Procurando viagens"; sem "Você está online".
+        val tela = listOf("R$ 0,00", "HOJE", "1 min", "+R$ 1,25", "+R$ 2,25", "Fachini Center", "Procurando viagens")
+        assertEquals(OnlineState.ONLINE, OnlineScreen.detect(Platform.UBER, tela))
+        // As mesmas variações da tela inicial do TripScreens.
+        for (frase in listOf("Pesquisando viagens", "Procurando corridas", "Buscando viagens", "PROCURANDO VIAGEM", "Looking for trips")) {
+            assertEquals(frase, OnlineState.ONLINE, OnlineScreen.detect(Platform.UBER, listOf(frase)))
+        }
+        // "Procurando a próxima viagem" (fila) também é online — mas não pela frase: nada decide.
+        assertNull(OnlineScreen.detect(Platform.UBER, listOf("Procurando a próxima viagem")))
+    }
+
     @Test fun sem_frase_ou_com_as_duas_nao_decide() {
         assertNull(OnlineScreen.detect(Platform.UBER, listOf("Encontro com Caio", "2 min", "0,8 km")))
         assertNull(OnlineScreen.detect(Platform.UBER, listOf("Você está offline", "Você está online")))
@@ -53,7 +66,8 @@ class AutoStartTest {
         snoozedAt: Long = 0L,
         lastTryAt: Long = 0L,
         now: Long = NOW,
-    ) = AutoStart.decide(enabled, state, running, snoozedAt, lastTryAt, now)
+        lastSeenAt: Long = now,
+    ) = AutoStart.decide(enabled, state, running, snoozedAt, lastTryAt, now, lastSeenAt)
 
     @Test fun uber_online_liga_o_copiloto() {
         assertEquals(AutoStartAction.START, decide())
@@ -81,6 +95,33 @@ class AutoStartTest {
     @Test fun pausa_vale_no_maximo_12_horas() {
         assertEquals(AutoStartAction.NONE, decide(snoozedAt = NOW - AutoStart.SNOOZE_MS + 1))
         assertEquals(AutoStartAction.START, decide(snoozedAt = NOW - AutoStart.SNOOZE_MS))
+    }
+
+    @Test fun pausa_acaba_com_a_uber_longe_da_tela_depois_da_parada() {
+        val stoppedAt = NOW - 2 * 60 * 60_000L
+        // Parou à noite e fechou a Uber sem passar pela tela "Você está offline": no dia seguinte, a 1ª tela
+        // online depois de horas sem a Uber liga (antes esperava as 12 h).
+        assertEquals(AutoStartAction.START, decide(snoozedAt = stoppedAt, lastSeenAt = stoppedAt - 60_000L))
+        // MApp reaberto (nenhuma leitura ainda): conta da parada.
+        assertEquals(AutoStartAction.START, decide(snoozedAt = stoppedAt, lastSeenAt = 0L))
+        assertEquals(AutoStartAction.NONE, decide(snoozedAt = NOW - AutoStart.AWAY_MS + 1, lastSeenAt = 0L))
+        // Uber na tela o tempo todo depois da parada: continua pausado.
+        assertEquals(AutoStartAction.NONE, decide(snoozedAt = stoppedAt, lastSeenAt = NOW - 2_000L))
+        // Saiu da Uber por menos de 30 min: continua pausado.
+        assertEquals(AutoStartAction.NONE, decide(snoozedAt = stoppedAt, lastSeenAt = NOW - AutoStart.AWAY_MS + 1))
+        assertEquals(AutoStartAction.START, decide(snoozedAt = stoppedAt, lastSeenAt = NOW - AutoStart.AWAY_MS))
+        // Parou com a Uber fora da tela e abriu a Uber logo depois: a parada vale (não conta o tempo de antes).
+        assertEquals(AutoStartAction.NONE, decide(snoozedAt = NOW - 60_000L, lastSeenAt = NOW - 5 * 60 * 60_000L))
+    }
+
+    @Test fun motivo_de_nao_ligar() {
+        fun why(enabled: Boolean = true, running: Boolean = false, snoozedAt: Long = 0L, lastTryAt: Long = 0L) =
+            AutoStart.waitReason(enabled, running, snoozedAt, lastTryAt, NOW)
+        assertNull(why())
+        assertEquals(AutoStartWait.DISABLED, why(enabled = false))
+        assertEquals(AutoStartWait.RUNNING, why(running = true))
+        assertEquals(AutoStartWait.SNOOZED, why(snoozedAt = NOW - 60_000L))
+        assertEquals(AutoStartWait.RETRY, why(lastTryAt = NOW - 1_000L))
     }
 
     @Test fun tentativa_que_nao_ligou_espera_antes_de_tentar_de_novo() {

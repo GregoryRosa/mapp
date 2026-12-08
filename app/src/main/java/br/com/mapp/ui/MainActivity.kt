@@ -1,6 +1,7 @@
 package br.com.mapp.ui
 
 import android.app.Activity
+import android.content.res.Configuration
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -79,9 +80,15 @@ class MainActivity : ComponentActivity() {
     }
 
     // Tela do MApp na frente: o "M" flutuante some com zoom e volta quando o app sai da tela (core/bus/AppScreen).
+    // Em janela flutuante (minimizada na bolha do celular) ou tela dividida o MApp não cobre a tela: o "M" fica.
     override fun onStart() {
         super.onStart()
-        AppScreen.started()
+        AppScreen.started(windowed = isInMultiWindowMode)
+    }
+
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        AppScreen.windowed(isInMultiWindowMode)
     }
 
     override fun onStop() {
