@@ -1,120 +1,108 @@
 package br.com.mapp.ui
 
-import android.Manifest
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
-import android.os.Build
-import android.os.PowerManager
-import android.provider.Settings
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Style
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Switch
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import br.com.mapp.core.shift.OfflinePause
+import androidx.lifecycle.repeatOnLifecycle
+import br.com.mapp.MappApp
+import br.com.mapp.core.goal.GoalPlan
+import br.com.mapp.core.goal.Routines
+import br.com.mapp.core.model.VehicleCostConfig
+import br.com.mapp.core.repo.Goals
 import br.com.mapp.core.shift.ShiftMath
-import br.com.mapp.finance.Format
-import br.com.mapp.finance.NetToggle
-import br.com.mapp.finance.ReportMath
-import br.com.mapp.finance.rememberNow
-import br.com.mapp.finance.rememberPeriodTotals
-import br.com.mapp.core.nav.NavApp
-import br.com.mapp.core.nav.NavHold
-import br.com.mapp.core.nav.NavLinkState
-import br.com.mapp.overlay.NavLinkActivity
-import br.com.mapp.overlay.NavRelay
-import br.com.mapp.overlay.OverlayPrefs
-import br.com.mapp.core.status.PhoneSetup
-import br.com.mapp.overlay.OverlayService
-import br.com.mapp.overlay.ShiftTracker
 import br.com.mapp.core.status.ReaderCheck
 import br.com.mapp.core.status.ReaderProblem
+import br.com.mapp.finance.Format
+import br.com.mapp.finance.ReportMath
+import br.com.mapp.finance.RoutineStore
+import br.com.mapp.finance.rememberNow
+import br.com.mapp.finance.rememberPeriodTotals
+import br.com.mapp.overlay.OverlayPrefs
+import br.com.mapp.overlay.OverlayService
+import br.com.mapp.overlay.ShiftTracker
 import br.com.mapp.reader.ReaderStatus
+import java.time.ZoneId
 
+/**
+ * Tela inicial: só o **Hoje** (tarefa 14, 08/12/2026) — ligar/parar o copiloto, status da jornada, lucro
+ * líquido, meta do dia, bruto, R$/h e corridas. Ligar sozinho, pausa offline, permissões, navegação e
+ * diagnóstico ficam em **Ajustes** (⚙ no topo); permissão faltando aparece aqui só como um aviso.
+ */
 @Composable
 fun HomeScreen(onNavigate: (String) -> Unit) {
     val ctx = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var refresh by remember { mutableIntStateOf(0) }
-    // Reavalia permissões sempre que o usuário volta das Configurações.
+    // Reavalia permissões sempre que o usuário volta das Configurações ou dos Ajustes.
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { refresh++ }
     }
     // Corridas sem tipo (UberX, Comfort...) nas jornadas recebem o tipo do histórico de ofertas.
     LaunchedEffect(Unit) { fillShiftCategories(ctx) }
-    val runtimePerms = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { refresh++ }
 
     val p = remember(refresh) { Perms.check(ctx) }
     // Leitor de verdade: "ligado nas Configurações" não basta, o Android precisa ter conectado o serviço
     // (é isso que o ícone "M" mostra; sem conexão ele fica cinza com "!").
     val reader by ReaderStatus.state.collectAsStateWithLifecycle()
     val problem = ReaderCheck.problem(p.accessibility, reader.connected)
+    val missing = p.missing(problem)
     val running by OverlayService.running.collectAsState()
+    val autoStart = remember(refresh) { OverlayPrefs.isAutoStartOn(ctx) }
     // Versão instalada, sempre à vista: muda a cada APK novo.
     val version = remember { ReaderStatus.versionOf(ctx) }
     val updatedFrom = remember { versionChange(ctx, version) }
@@ -128,7 +116,7 @@ fun HomeScreen(onNavigate: (String) -> Unit) {
                 .statusBarsPadding().padding(horizontal = 18.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Cabeçalho: logo + nome + versão + selo de status
+            // Cabeçalho: logo + nome + versão + selo de status + Ajustes
             Row(verticalAlignment = Alignment.CenterVertically) {
                 MappLogo(48.dp)
                 Spacer(Modifier.width(12.dp))
@@ -137,6 +125,9 @@ fun HomeScreen(onNavigate: (String) -> Unit) {
                     Text("Copiloto · versão $version", style = MaterialTheme.typography.labelMedium, color = MappColors.Teal)
                 }
                 StatusPill(running)
+                IconButton(onClick = { onNavigate(Routes.SETTINGS) }) {
+                    Icon(Icons.Outlined.Settings, contentDescription = "Ajustes", tint = MappColors.Teal)
+                }
             }
 
             if (updatedFrom != null) {
@@ -149,7 +140,24 @@ fun HomeScreen(onNavigate: (String) -> Unit) {
                 }
             }
 
-            // Cartão principal do copiloto
+            // Falta algo para o copiloto funcionar: um aviso só, que leva aos Ajustes.
+            if (missing.isNotEmpty()) {
+                GlassCard(onClick = { onNavigate(Routes.SETTINGS) }) {
+                    Text(
+                        "⚠️ Falta ativar: ${missing.joinToString(", ")}",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MappColors.Warn,
+                    )
+                    if (problem != ReaderProblem.NONE) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(ReaderCheck.message(problem), style = MaterialTheme.typography.bodySmall, color = MappColors.TextDim)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text("Toque para resolver em Ajustes →", style = MaterialTheme.typography.labelMedium, color = MappColors.Teal)
+                }
+            }
+
+            // Copiloto: ligar/parar
             GlassCard(glow = true, padding = PaddingValues(20.dp)) {
                 Text(
                     if (running) "Copiloto ativo" else "Pronto para rodar",
@@ -158,19 +166,12 @@ fun HomeScreen(onNavigate: (String) -> Unit) {
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    if (running) "O ícone flutuante fica por cima da Uber/99/inDrive: toque nele para abrir o menu (jornada, 📋 atividades, 📍, voz e ajustes do botão); segure 3 s para desligar o copiloto."
-                    else "Analise cada oferta, controle a jornada e o lucro — tudo num só app.",
+                    if (running) "Toque no ícone \"M\" por cima da Uber/99/inDrive para abrir o menu; segure 3 s para desligar."
+                    else if (autoStart) "Liga sozinho quando a Uber ficar online, ou toque abaixo."
+                    else "Analise cada oferta, controle a jornada e o lucro.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MappColors.TextDim,
                 )
-                if (problem != ReaderProblem.NONE) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "⚠️ ${ReaderCheck.message(problem)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MappColors.Warn,
-                    )
-                }
                 Spacer(Modifier.height(16.dp))
                 if (running) {
                     OutlinedButton(
@@ -184,12 +185,13 @@ fun HomeScreen(onNavigate: (String) -> Unit) {
                     ) { Text("Parar copiloto", color = MappColors.Text) }
                 } else {
                     GradientButton("Iniciar copiloto") {
-                        val missing = buildList {
+                        val needed = buildList {
                             if (!p.overlay) add("Sobrepor outros apps")
                             if (!p.location) add("Localização")
                         }
-                        if (missing.isNotEmpty()) {
-                            Toast.makeText(ctx, "Ative antes: " + missing.joinToString(" e "), Toast.LENGTH_LONG).show()
+                        if (needed.isNotEmpty()) {
+                            Toast.makeText(ctx, "Ative antes em Ajustes: " + needed.joinToString(" e "), Toast.LENGTH_LONG).show()
+                            onNavigate(Routes.SETTINGS)
                         } else {
                             OverlayService.start(ctx)
                             if (problem != ReaderProblem.NONE) {
@@ -198,112 +200,9 @@ fun HomeScreen(onNavigate: (String) -> Unit) {
                         }
                     }
                 }
-                Spacer(Modifier.height(12.dp))
-                AutoStartRow()
-                Spacer(Modifier.height(12.dp))
-                OfflinePauseRow()
             }
 
-            ShiftCard(running)
-
-            // Permissões: completas = uma linha; faltando = lista com "Ativar"
-            val allOk = p.location && p.overlay && problem == ReaderProblem.NONE && p.battery &&
-                (!p.autoLaunchNeeded || p.autoLaunch) && p.unusedPauseOff
-            GlassCard {
-                Text("Permissões", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(6.dp))
-                if (allOk) {
-                    Text("✅ Tudo ativado", style = MaterialTheme.typography.bodyMedium, color = MappColors.Profit)
-                } else {
-                    PermRow("Localização", p.location) {
-                        val list = buildList {
-                            add(Manifest.permission.ACCESS_FINE_LOCATION)
-                            add(Manifest.permission.ACCESS_COARSE_LOCATION)
-                            if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
-                        }
-                        runtimePerms.launch(list.toTypedArray())
-                    }
-                    PermRow("Sobrepor outros apps", p.overlay) {
-                        ctx.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}")))
-                    }
-                    PermRow(
-                        if (problem == ReaderProblem.NOT_CONNECTED) "Acessibilidade (leitor): ligada, mas sem conexão"
-                        else "Acessibilidade (leitor)",
-                        problem == ReaderProblem.NONE,
-                    ) {
-                        ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                    }
-                    if (problem == ReaderProblem.NOT_CONNECTED) {
-                        Text(
-                            ReaderCheck.message(problem),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MappColors.Warn,
-                        )
-                    }
-                    if (problem == ReaderProblem.ACCESSIBILITY_OFF) {
-                        Text(
-                            "Se a Acessibilidade aparecer bloqueada (\"Configuração restrita\"): Configurações → Apps → MApp → " +
-                                "menu ⋮ → \"Permitir configurações restritas\" e ative de novo o leitor MApp.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MappColors.Warn,
-                        )
-                    }
-                    PermRow("Sem otimização de bateria", p.battery) {
-                        ctx.startActivity(
-                            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}"))
-                        )
-                    }
-                    // O Android não diz se estes estão feitos (início automático nunca; "Pausar…" às vezes):
-                    // o botão abre a tela certa e o motorista confirma com "Já fiz".
-                    if (p.autoLaunchNeeded) {
-                        ManualPermRow(
-                            label = "Início automático em segundo plano",
-                            ok = p.autoLaunch,
-                            hint = PhoneSetup.autoLaunchPath(PhoneSettings.brand) + " " + PhoneSetup.AUTO_LAUNCH_WHY,
-                            onOpen = { PhoneSettings.openAutoLaunch(ctx) },
-                            onDone = {
-                                PhoneSettings.setAutoLaunchConfirmed(ctx, true)
-                                refresh++
-                            },
-                        )
-                    }
-                    if (PhoneSettings.hasUnusedPause) {
-                        ManualPermRow(
-                            label = "Desmarcar \"Pausar atividade do app quando sem uso\"",
-                            ok = p.unusedPauseOff,
-                            hint = PhoneSetup.UNUSED_PATH,
-                            onOpen = { PhoneSettings.openAppInfo(ctx) },
-                            onDone = {
-                                PhoneSettings.setUnusedPauseConfirmed(ctx, true)
-                                refresh++
-                            },
-                        )
-                    }
-                }
-            }
-
-            NavHoldCard(refresh)
-
-            // Diagnóstico do leitor. O cartão da oferta da Uber só é lido pela IMAGEM da tela (OCR):
-            // quando essa leitura falha, nada aparece e o resto do app parece normal (as telas de
-            // corrida aceita/finalizada continuam vindo pelo texto). Estas linhas dizem em que passo
-            // parou e o botão copia o relatório completo (`ReaderStatus.report`) para colar na conversa.
-            GlassCard {
-                Text("Leitor de ofertas", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(6.dp))
-                ReaderStatus.lines(reader, running).forEach { line ->
-                    Text(line, style = MaterialTheme.typography.bodySmall, color = MappColors.TextDim)
-                }
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = {
-                        val report = ReaderStatus.report(ctx)
-                        ctx.getSystemService(ClipboardManager::class.java)
-                            ?.setPrimaryClip(ClipData.newPlainText("MApp", report))
-                        Toast.makeText(ctx, "Diagnóstico do leitor copiado: é só colar", Toast.LENGTH_LONG).show()
-                    },
-                ) { Text("Copiar diagnóstico") }
-            }
+            TodayCard(running, onOpen = { onNavigate(Routes.FINANCE) })
 
             Text(
                 "O MApp só lê as ofertas. Ele nunca aceita ou recusa corridas por você.",
@@ -316,204 +215,138 @@ fun HomeScreen(onNavigate: (String) -> Unit) {
 }
 
 /**
- * Atraso da navegação ([NavHold]): liga/desliga, app que abre a rota (Waze ou Google Maps), situação dos
- * links de cada app no Android com o botão Testar (faz o Android perguntar quem abre os links), espera
- * máxima e trazer a Uber. [refresh] muda ao voltar das Configurações/da navegação.
+ * O **Hoje** da tela inicial: status da jornada, lucro líquido, meta do dia, bruto, R$/h líquido e corridas.
+ * Dia de trabalho (o da jornada aberta, mesmo que tenha começado ontem; senão hoje) e a mesma conta do
+ * ícone "M" e de Ganhos e gastos ([rememberPeriodTotals]); meta do dia = `GoalPlan.dayGoal` com a rotina,
+ * igual ao anel do "M". Tocar abre o Financeiro, com o detalhe de tudo.
  */
-/** Copiloto automático: Uber aberta e online liga o copiloto sozinho (`overlay/CopilotAutoStart`). */
 @Composable
-private fun AutoStartRow() {
+private fun TodayCard(copilotRunning: Boolean, onOpen: () -> Unit) {
     val ctx = LocalContext.current
-    var on by remember { mutableStateOf(OverlayPrefs.isAutoStartOn(ctx)) }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text("Ligar sozinho com a Uber online", style = MaterialTheme.typography.titleSmall, color = MappColors.Text)
-            Text(
-                if (on) "Abriu a Uber em \"Você está online\" (ou ficou online): o copiloto liga sozinho. " +
-                    "Parado à mão, só volta depois de ficar offline e online de novo."
-                else "Desligado: o copiloto só liga pelo botão acima.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MappColors.TextDim,
-            )
-        }
-        Spacer(Modifier.width(8.dp))
-        Switch(
-            checked = on,
-            onCheckedChange = {
-                on = it
-                OverlayPrefs.setAutoStartOn(ctx, it)
-            },
-        )
+    val repos = MappApp.repos
+    val current by remember { ShiftTracker.current(ctx) }.collectAsStateWithLifecycle()
+    val history by remember { ShiftTracker.history(ctx) }.collectAsStateWithLifecycle()
+    val cost by remember { repos.vehicle.config() }.collectAsStateWithLifecycle(VehicleCostConfig())
+    val goals by remember { repos.finance.goals() }.collectAsStateWithLifecycle(initialValue = Goals())
+    val routine by remember { RoutineStore.routine(ctx) }.collectAsStateWithLifecycle()
+    val now = rememberNow()
+    val zone = ZoneId.systemDefault()
+    val cur = current
+    val period = ReportMath.workDay(cur?.startedAt, now, zone)
+    val t = rememberPeriodTotals(period, now)
+    val date = ReportMath.dateOf(period.from, zone)
+    val profile = remember(history, cost, routine, date) {
+        RoutineStore.profile(history, cost.costPerKm, routine, date, zone, now)
     }
-}
+    val dayGoal = GoalPlan.dayGoal(goals, date, Routines.factor(routine, profile), Routines.chance(routine, profile))
+    val goal = ReportMath.goalProgress(t.net, dayGoal)
+    val today = ReportMath.dayOf(now, zone)
 
-/** Pausa a jornada depois de X minutos offline na Uber (`overlay/OfflineShiftPause`, regras em `core/shift/OfflinePause`). */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun OfflinePauseRow() {
-    val ctx = LocalContext.current
-    var minutes by remember { mutableIntStateOf(OverlayPrefs.offlinePauseMinutes(ctx)) }
-    Text("Pausar a jornada offline", style = MaterialTheme.typography.titleSmall, color = MappColors.Text)
-    Spacer(Modifier.height(6.dp))
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        OfflinePause.CHOICES.forEach { m ->
-            FilterChip(
-                selected = m == minutes,
-                onClick = {
-                    minutes = m
-                    OverlayPrefs.setOfflinePauseMinutes(ctx, m)
-                },
-                label = { Text(OfflinePause.label(m)) },
-            )
-        }
+    val (status, statusColor) = when {
+        cur == null -> "Sem jornada aberta" to MappColors.TextDim
+        cur.paused && cur.kmWhilePaused -> "⏸ Tempo pausado · km contando" to MappColors.Warn
+        cur.paused -> "⏸ Jornada pausada" to MappColors.Warn
+        else -> "● Jornada rodando" to MappColors.Teal
     }
-    Text(
-        if (minutes > OfflinePause.OFF) {
-            "Ficou offline na Uber por mais de $minutes min: o tempo da jornada pausa sozinho desde a hora em que " +
-                "você ficou offline. Os km e os custos continuam contando. Volta sozinha quando você ficar online " +
-                "ou começar uma corrida."
-        } else {
-            "Desligado: a jornada só pausa pelo ⏸ do ícone \"M\"."
-        },
-        style = MaterialTheme.typography.bodySmall,
-        color = MappColors.TextDim,
-    )
-}
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun NavHoldCard(refresh: Int) {
-    val ctx = LocalContext.current
-    var on by remember { mutableStateOf(OverlayPrefs.isNavHoldOn(ctx)) }
-    var delay by remember { mutableLongStateOf(OverlayPrefs.navHoldMs(ctx)) }
-    var bring by remember { mutableStateOf(OverlayPrefs.isNavBringOn(ctx)) }
-    var navApp by remember { mutableStateOf(OverlayPrefs.navApp(ctx)) }
-    val installed = remember(refresh) { NavRelay.installedApps(ctx) }
-    val states = remember(on, refresh) {
-        NavLinkActivity.sync(ctx)
-        NavApp.entries.associateWith { NavLinkActivity.state(ctx, it) }
-    }
-    val opens = NavHold.resolveApp(navApp, installed, navApp)
-    GlassCard {
+    GlassCard(glow = true, onClick = onOpen, padding = PaddingValues(20.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("🧭 Segurar a navegação", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Para não perder a corrida aceita na fila",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MappColors.TextDim,
+                    "Hoje" + if (period != today) " · ${Format.day(period.from)}" else "",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MappColors.Text,
+                )
+                Text(status, style = MaterialTheme.typography.labelMedium, color = statusColor)
+            }
+            Text("Detalhes →", style = MaterialTheme.typography.labelMedium, color = MappColors.Teal)
+        }
+
+        Spacer(Modifier.height(14.dp))
+        Text("Lucro líquido", style = MaterialTheme.typography.labelMedium, color = MappColors.TextDim)
+        Text(
+            ShiftMath.money(t.net),
+            style = MaterialTheme.typography.headlineMedium,
+            color = if (t.net >= 0) MappColors.Profit else MappColors.Loss,
+        )
+
+        Spacer(Modifier.height(12.dp))
+        if (goal != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Meta do dia ${ShiftMath.money(goal.goal)}",
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MappColors.Text,
+                )
+                Text(
+                    if (goal.reached) "✅ batida" else "${goal.percent}%",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (goal.reached) MappColors.Lilac else MappColors.Teal,
                 )
             }
-            Switch(
-                checked = on,
-                onCheckedChange = {
-                    on = it
-                    OverlayPrefs.setNavHoldOn(ctx, it)
-                    NavLinkActivity.setEnabled(ctx, it)
-                },
+            Spacer(Modifier.height(6.dp))
+            LinearProgressIndicator(
+                progress = { goal.fraction.toFloat() },
+                modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(50)),
+                color = if (goal.reached) MappColors.Lilac else MappColors.Teal,
+                trackColor = Color(0x22FFFFFF),
+                strokeCap = StrokeCap.Round,
+                gapSize = 0.dp,
+                drawStopIndicator = {},
             )
-        }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            NavHold.message(states, delay, opens),
-            style = MaterialTheme.typography.bodySmall,
-            color = when {
-                states.values.any { it == NavLinkState.READY } -> MappColors.Profit
-                on && installed.isNotEmpty() -> MappColors.Warn
-                else -> MappColors.TextDim
-            },
-        )
-        if (on && installed.isNotEmpty()) {
-            Spacer(Modifier.height(10.dp))
-            Text("Abrir a rota no", style = MaterialTheme.typography.labelMedium, color = MappColors.Text)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                NavApp.entries.forEach { app ->
-                    FilterChip(
-                        selected = app == navApp,
-                        onClick = {
-                            navApp = app
-                            OverlayPrefs.setNavApp(ctx, app)
-                        },
-                        label = { Text(app.label) },
-                    )
-                }
-            }
+            Spacer(Modifier.height(4.dp))
             Text(
-                if (navApp !in installed) {
-                    "⚠️ ${navApp.label} não instalado: a rota vai para o ${opens.label}."
-                } else {
-                    "Vale com a Uber no Waze ou no Google Maps: o MApp recebe a rota e abre no ${navApp.label}, " +
-                        "no mesmo destino."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = if (navApp !in installed) MappColors.Warn else MappColors.TextDim,
-            )
-            Spacer(Modifier.height(10.dp))
-            Text("Links que passam pelo MApp", style = MaterialTheme.typography.labelMedium, color = MappColors.Text)
-            NavApp.entries.forEach { app ->
-                val st = states[app] ?: NavLinkState.OFF
-                Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(app.label, style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            NavHold.linkMessage(st, app),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = when (st) {
-                                NavLinkState.READY -> MappColors.Profit
-                                NavLinkState.ASK, NavLinkState.APP_DEFAULT -> MappColors.Warn
-                                else -> MappColors.TextDim
-                            },
-                        )
-                    }
-                    if (st == NavLinkState.APP_DEFAULT) {
-                        TextButton(onClick = { NavLinkActivity.openAppSettings(ctx, app) }) { Text("Ajustar", color = MappColors.Teal) }
-                    }
-                    if (st != NavLinkState.NOT_INSTALLED) {
-                        OutlinedButton(onClick = { NavLinkActivity.test(ctx, app) }) { Text("Testar") }
-                    }
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-            Text("Esperar no máximo", style = MaterialTheme.typography.labelMedium, color = MappColors.Text)
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                NavHold.DELAYS_MS.forEach { ms ->
-                    FilterChip(
-                        selected = ms == delay,
-                        onClick = {
-                            delay = ms
-                            OverlayPrefs.setNavHoldMs(ctx, ms)
-                        },
-                        label = { Text(NavHold.label(ms)) },
-                    )
-                }
-            }
-            Text(
-                "Normalmente abre antes: assim que o MApp lê a tela da corrida. Só segura com o copiloto ligado; " +
-                    "cada vez fica no Registro (Jornadas → Registro) como \"🧭 Waze\" ou \"🧭 Google Maps\".",
+                if (goal.reached) "Passou da meta: com a da semana também batida, o que vier abate o custo fixo do mês."
+                else "Faltam ${ShiftMath.money(goal.remaining)} de lucro líquido",
                 style = MaterialTheme.typography.bodySmall,
                 color = MappColors.TextDim,
             )
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Trazer a Uber quando eu estiver na navegação", style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        "Se a chamada chegar com o Waze ou o Google Maps na frente, a Uber manda a rota direto e a " +
-                            "tela dela nem aparece. Ligado, o MApp abre a Uber por um instante (como tocar no ícone " +
-                            "dela), lê a corrida e então abre a rota no ${opens.label}.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MappColors.TextDim,
-                    )
-                }
-                Switch(
-                    checked = bring,
-                    onCheckedChange = {
-                        bring = it
-                        OverlayPrefs.setNavBringOn(ctx, it)
-                    },
-                )
-            }
+        } else {
+            Text(
+                "Sem meta do dia: defina em Financeiro → 🚩 Metas.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MappColors.TextDim,
+            )
         }
+
+        Spacer(Modifier.height(14.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            MiniStat("Bruto", ShiftMath.money(t.gross), Modifier.weight(1f))
+            MiniStat("R$/h líquido", t.netPerHour?.let { ShiftMath.money(it) } ?: "—", Modifier.weight(1f))
+            MiniStat("Corridas", t.rides.toString(), Modifier.weight(1f))
+        }
+
+        val dim = MaterialTheme.typography.bodySmall
+        if (t.pendingRides > 0) {
+            Spacer(Modifier.height(8.dp))
+            Text("🚕 ${t.pendingRides} em andamento · soma ao finalizar", style = dim, color = MappColors.Teal)
+        }
+        if (t.isEmpty) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "A jornada abre sozinha quando a primeira corrida começa; o MApp soma os km pelo GPS e conta as corridas.",
+                style = dim,
+                color = MappColors.TextDim,
+            )
+        }
+        if (cur != null && cur.countsKm && !copilotRunning) {
+            Spacer(Modifier.height(8.dp))
+            Text("⚠️ Copiloto parado: os km não estão sendo contados.", style = dim, color = MappColors.Warn)
+        }
+    }
+}
+
+/** Número pequeno do Hoje: rótulo em cima, valor embaixo (sem cartão próprio, dentro do cartão do Hoje). */
+@Composable
+private fun MiniStat(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(
+        modifier.clip(RoundedCornerShape(14.dp)).background(Color(0x14FFFFFF))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MappColors.TextDim, maxLines = 1)
+        Spacer(Modifier.height(2.dp))
+        Text(value, style = MaterialTheme.typography.titleSmall, color = MappColors.Text, maxLines = 1)
     }
 }
 
@@ -588,174 +421,4 @@ private fun versionChange(ctx: Context, current: String): String? {
     if (last == current) return null
     prefs.edit().putString("last_version", current).apply()
     return last ?: ""
-}
-
-/**
- * Jornada e números do dia (o da jornada aberta, mesmo que tenha começado ontem; senão hoje). Mesma
- * conta de Ganhos e gastos e do histórico ([rememberPeriodTotals]). Valor bruto sempre à vista; o botão
- * ao lado do título troca para o líquido (tirando o custo do carro e os gastos lançados).
- */
-@Composable
-private fun ShiftCard(copilotRunning: Boolean) {
-    val ctx = LocalContext.current
-    val current by remember { ShiftTracker.current(ctx) }.collectAsStateWithLifecycle()
-    val now = rememberNow()
-    val cur = current
-    val period = ReportMath.workDay(cur?.startedAt, now)
-    val t = rememberPeriodTotals(period, now)
-    // Meta batida: o lucro das corridas seguintes já está no custo fixo (abate o do mês).
-    val dayNet = t.net
-    val today = ReportMath.dayOf(now)
-    var net by rememberSaveable { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            SectionTitle(
-                when {
-                    cur == null -> "Hoje"
-                    cur.paused && cur.kmWhilePaused -> "⏸ Tempo pausado · km contando"
-                    cur.paused -> "⏸ Jornada pausada"
-                    else -> "● Jornada rodando"
-                } + if (period != today) " · ${Format.day(period.from)}" else "",
-            )
-            Spacer(Modifier.width(10.dp))
-            NetToggle(
-                net, onToggle = { net = !net },
-                modifier = Modifier.padding(top = 4.dp),
-                activeColor = MappColors.Profit, idleColor = MappColors.TextDim,
-            )
-        }
-        if (t.isEmpty) {
-            GlassCard {
-                Text(
-                    "Ao começar a rodar, toque no ícone flutuante e em ▶ Iniciar jornada. O MApp soma os km pelo GPS e " +
-                        "conta as corridas sozinho.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MappColors.TextDim,
-                )
-            }
-        } else {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                StatTile("Tempo", ShiftMath.duration(t.hours), Modifier.weight(1f))
-                StatTile("Corridas", t.rides.toString(), Modifier.weight(1f))
-                if (net) {
-                    StatTile(
-                        "Líquido", ShiftMath.money(dayNet), Modifier.weight(1f),
-                        valueColor = if (dayNet >= 0) MappColors.Profit else MappColors.Loss,
-                    )
-                } else {
-                    StatTile("Ganho", ShiftMath.money(t.gross), Modifier.weight(1f))
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                StatTile("Rodados", ShiftMath.km(t.km), Modifier.weight(1f))
-                val perKm = if (net) t.netPerKm else t.perKm
-                val perHour = if (net) t.netPerHour else t.perHour
-                StatTile(if (net) "R$/km líq." else "R$/km", perKm?.let { ShiftMath.num(it, 2) } ?: "—", Modifier.weight(1f))
-                StatTile(if (net) "R$/h líq." else "R$/hora", perHour?.let { ShiftMath.num(it, 2) } ?: "—", Modifier.weight(1f))
-            }
-            GlassCard(padding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
-                val dim = MaterialTheme.typography.bodySmall
-                Text("Ganho ${ShiftMath.money(t.gross)} · Custos ${ShiftMath.money(t.cost)}", style = MaterialTheme.typography.bodyMedium)
-                if (net) {
-                    Text(
-                        "Desgaste ${ShiftMath.money(t.kmCost)} (${ShiftMath.km(t.km)} × R$ " +
-                            "${t.kmCostPerKm?.let { ShiftMath.num(it, 2) } ?: "—"}/km)" +
-                            (t.fixedShare?.let { " + custo fixo ${ShiftMath.money(t.fixedCost - t.goalExtra)}" } ?: "") +
-                            (if (t.goalExtra >= 0.005) " + ${ShiftMath.money(t.goalExtra)} do lucro acima das metas (adiantados para os fixos do mês)" else "") +
-                            if (t.expenses > 0) " + gastos lançados ${ShiftMath.money(t.expenses)}" else "",
-                        style = dim, color = MappColors.TextDim,
-                    )
-                }
-                if (t.pendingRides > 0) {
-                    Text("🚕 ${t.pendingRides} em andamento · soma no ganho ao finalizar", style = dim, color = MappColors.Teal)
-                }
-                if (t.goalExtra >= 0.005) {
-                    Text(
-                        "🛡️ Metas do dia e da semana batidas: ${ShiftMath.money(t.goalExtra)} do lucro acima delas adiantados para o custo fixo do mês",
-                        style = dim, color = MappColors.Teal,
-                    )
-                }
-                Text(
-                    "Com passageiro ${ShiftMath.km(t.kmWithTrip)} · sem ${ShiftMath.km(t.kmWithoutTrip)}",
-                    style = dim, color = MappColors.TextDim,
-                )
-                Text("Média por corrida ${t.avgTripKm?.let { ShiftMath.km(it) } ?: "—"}", style = dim, color = MappColors.TextDim)
-                if (t.categories.isNotEmpty()) {
-                    Text(
-                        t.categories.joinToString(" · ") { "${it.label} ${ShiftMath.num(it.percent, 0)}%" },
-                        style = dim, color = MappColors.Lilac,
-                    )
-                }
-                if (cur != null && cur.countsKm && !copilotRunning) {
-                    Text("⚠️ Copiloto parado: os km não estão sendo contados.", style = dim, color = MappColors.Warn)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PermRow(label: String, ok: Boolean, onFix: () -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            (if (ok) "✅ " else "⚠️ ") + label, Modifier.weight(1f),
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (ok) MappColors.Text else MappColors.Warn,
-        )
-        if (!ok) TextButton(onClick = onFix) { Text("Ativar", color = MappColors.Teal) }
-    }
-}
-
-/**
- * Itens que o MApp ainda pede depois de abrir uma tela de ajuste (como [PermRow]), mas que o Android não
- * informa: [onOpen] abre a tela do celular e "Já fiz" ([onDone]) marca como feito.
- */
-@Composable
-private fun ManualPermRow(label: String, ok: Boolean, hint: String, onOpen: () -> Unit, onDone: () -> Unit) {
-    Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                (if (ok) "✅ " else "⚠️ ") + label, Modifier.weight(1f),
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (ok) MappColors.Text else MappColors.Warn,
-            )
-            if (!ok) TextButton(onClick = onOpen) { Text("Abrir", color = MappColors.Teal) }
-        }
-        if (!ok) {
-            Text(hint, style = MaterialTheme.typography.bodySmall, color = MappColors.TextDim)
-            TextButton(onClick = onDone) { Text("✓ Já fiz", color = MappColors.Teal) }
-        }
-    }
-}
-
-data class Perms(
-    val location: Boolean,
-    val overlay: Boolean,
-    val accessibility: Boolean,
-    val battery: Boolean,
-    /** O fabricante tem lista de início automático (Xiaomi, OPPO/realme/OnePlus, vivo...). */
-    val autoLaunchNeeded: Boolean,
-    /** Início automático confirmado pelo motorista. */
-    val autoLaunch: Boolean,
-    /** "Pausar atividade do app quando sem uso" desmarcado (ou não existe neste Android). */
-    val unusedPauseOff: Boolean,
-) {
-    companion object {
-        fun check(ctx: Context): Perms {
-            val loc = ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) ==
-                android.content.pm.PackageManager.PERMISSION_GRANTED
-            val overlay = Settings.canDrawOverlays(ctx)
-            val enabled = ReaderStatus.settingEnabled(ctx)
-            val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
-            return Perms(
-                location = loc,
-                overlay = overlay,
-                accessibility = enabled,
-                battery = pm.isIgnoringBatteryOptimizations(ctx.packageName),
-                autoLaunchNeeded = PhoneSetup.needsAutoLaunch(PhoneSettings.brand),
-                autoLaunch = PhoneSettings.autoLaunchConfirmed(ctx),
-                unusedPauseOff = PhoneSettings.unusedPauseOff(ctx),
-            )
-        }
-    }
 }

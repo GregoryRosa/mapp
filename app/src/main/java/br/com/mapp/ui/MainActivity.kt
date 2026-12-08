@@ -48,6 +48,8 @@ object Routes {
     const val ZONES = "zones"
     const val CARD_STYLE = "card_style"
     const val SHIFTS = "shifts"
+    /** Ajustes: copiloto (ligar sozinho, pausa offline), permissões, navegação e diagnóstico do leitor. */
+    const val SETTINGS = "settings"
     /** Chat com o suporte e report de bug (botão no canto de todas as telas). */
     const val SUPPORT = "support"
     /** Painel de chamados — só a conta do dono passa do login. */
@@ -179,6 +181,7 @@ private fun MappNavHost(nav: NavHostController) {
         composable(Routes.ZONES) { ZonesScreen(onBack = back) }
         composable(Routes.CARD_STYLE) { CardStyleScreen(onBack = back) }
         composable(Routes.SHIFTS) { ShiftHistoryScreen(onBack = back) }
+        composable(Routes.SETTINGS) { SettingsScreen(onBack = back) }
         composable(Routes.SUPPORT) {
             SupportScreen(onBack = back, onAdmin = { nav.navigate(Routes.ADMIN) })
         }
