@@ -151,6 +151,7 @@ object ScreenNames {
         "zones" to "Zonas",
         "card_style" to "Card",
         "shifts" to "Jornadas",
+        "settings" to "Ajustes",
         PAYWALL to "Tela de assinatura",
     )
 
