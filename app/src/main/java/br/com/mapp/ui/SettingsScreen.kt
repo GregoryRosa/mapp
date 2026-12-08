@@ -56,6 +56,7 @@ import br.com.mapp.core.nav.NavApp
 import br.com.mapp.core.nav.NavHold
 import br.com.mapp.core.nav.NavLinkState
 import br.com.mapp.core.shift.OfflinePause
+import br.com.mapp.core.heat.ZoneAsk
 import br.com.mapp.core.status.PhoneSetup
 import br.com.mapp.core.status.ReaderCheck
 import br.com.mapp.core.status.ReaderProblem
@@ -102,6 +103,8 @@ fun SettingsScreen(onBack: () -> Unit) {
                 AutoStartRow()
                 Spacer(Modifier.height(14.dp))
                 OfflinePauseRow()
+                Spacer(Modifier.height(14.dp))
+                ZoneAskRow()
             }
 
             PermissionsCard(p, problem, onAsk = { runtimePerms.launch(runtimeList()) }, onChanged = { refresh++ })
@@ -325,6 +328,60 @@ private fun OfflinePauseRow() {
         style = MaterialTheme.typography.bodySmall,
         color = MappColors.TextDim,
     )
+}
+
+/**
+ * "Ir para lá?" (tarefas 33 e 40, `overlay/ZoneSuggestions`, regras em `core/heat/ZoneSuggest`): a zona
+ * quente mais próxima quando parado sem oferta e ao terminar a corrida sem outra na fila.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ZoneAskRow() {
+    val ctx = LocalContext.current
+    var minutes by remember { mutableIntStateOf(OverlayPrefs.zoneIdleMinutes(ctx)) }
+    var afterRide by remember { mutableStateOf(OverlayPrefs.isZoneAfterRideOn(ctx)) }
+    Text("Sugerir zona quente quando parado", style = MaterialTheme.typography.titleSmall, color = MappColors.Text)
+    Spacer(Modifier.height(6.dp))
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        ZoneAsk.CHOICES.forEach { m ->
+            FilterChip(
+                selected = m == minutes,
+                onClick = {
+                    minutes = m
+                    OverlayPrefs.setZoneIdleMinutes(ctx, m)
+                },
+                label = { Text(ZoneAsk.label(m)) },
+            )
+        }
+    }
+    Text(
+        if (minutes > ZoneAsk.OFF) {
+            "Online na Uber há $minutes min sem oferta: o MApp pergunta se você quer ir para a zona quente mais " +
+                "perto (pelo mapa de calor deste horário). \"Ir\" abre a rota no app de navegação."
+        } else {
+            "Desligado: o MApp não sugere zona quando você fica parado."
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = MappColors.TextDim,
+    )
+    Spacer(Modifier.height(10.dp))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Sugerir zona ao terminar a corrida", style = MaterialTheme.typography.titleSmall, color = MappColors.Text)
+            Text(
+                "Sem outra corrida na fila, pergunta se você quer ir para a zona quente mais perto.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MappColors.TextDim,
+            )
+        }
+        Switch(
+            checked = afterRide,
+            onCheckedChange = {
+                afterRide = it
+                OverlayPrefs.setZoneAfterRideOn(ctx, it)
+            },
+        )
+    }
 }
 
 /**

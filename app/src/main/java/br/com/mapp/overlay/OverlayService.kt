@@ -131,6 +131,8 @@ class OverlayService : LifecycleService() {
     /** Última busca fechada como cancelada sozinha: volta se a tela dela aparecer de novo (`Result.reopened`). */
     private var lastCancelledRide: CancelledRide? = null
     private var offDayAsk: OffDayAskView? = null
+    /** "Ir para lá?": zona quente mais próxima quando parado ou ao terminar a corrida (tarefas 33 e 40). */
+    private var zoneSuggestions: ZoneSuggestions? = null
     private var profiles: List<FilterProfile> = emptyList()
     private var activeProfile: FilterProfile = FilterProfile()
 
@@ -277,10 +279,22 @@ class OverlayService : LifecycleService() {
         lifecycleScope.launch {
             ShiftTracker.current(this@OverlayService).collect { offlinePause.onShiftChanged(it?.paused == false, it != null) }
         }
+        // Parado X min sem oferta, ou corrida finalizada sem fila: "Ir para lá?" com a zona quente mais perto.
+        val zoneAsk = ZoneSuggestions(
+            ctx = this,
+            scope = lifecycleScope,
+            host = { host },
+            ridesOpen = { matcher.openRides },
+            busy = { cancelAsk?.isAsking == true },
+        )
+        zoneSuggestions = zoneAsk
+        lifecycleScope.launch { OfferBus.rideOnline.collect { zoneAsk.onOnline(it) } }
+        lifecycleScope.launch { OfferBus.evaluated.collect { if (it != null) zoneAsk.onOffer() } }
         lifecycleScope.launch {
             while (true) {
                 delay(OFFLINE_TICK_MS)
                 offlinePause.tick()
+                zoneAsk.tick()
             }
         }
 
@@ -1382,6 +1396,8 @@ class OverlayService : LifecycleService() {
         val dayAfter = dayNetNow()
         val advanced = if (dayBefore != null && dayAfter != null) adviseGoal(pending, dayBefore, dayAfter, weekBefore) else null
         val label = if (previous) "Corrida anterior finalizada" else "Corrida finalizada"
+        // Nada na fila: daqui a pouco sugere a zona quente mais perto (tarefa 40; confere a fila de novo).
+        zoneSuggestions?.onRideFinished()
         tripToast(
             if (advanced != null) {
                 "$label ✓ +${ShiftMath.money(pending.price)} · metas batidas: ${ShiftMath.money(advanced)} adiantados do custo fixo do mês"
@@ -1503,6 +1519,8 @@ class OverlayService : LifecycleService() {
         cancelAsk = null
         offDayAsk?.destroy()
         offDayAsk = null
+        zoneSuggestions?.destroy()
+        zoneSuggestions = null
         host = null
         voice?.shutdown()
         voice = null
@@ -1642,6 +1660,7 @@ class OverlayService : LifecycleService() {
         cancelAsk = null
         offDayAsk?.destroy()
         offDayAsk = null
+        zoneSuggestions?.hostChanged()
         host = next
         if (next == null) {
             Log.w(TAG, "Sem leitor nem permissão de sobreposição; ícone e cartão não exibidos")

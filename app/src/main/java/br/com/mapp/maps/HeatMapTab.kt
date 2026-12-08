@@ -46,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -76,6 +77,11 @@ import br.com.mapp.core.heat.HeatSpot
 import br.com.mapp.core.heat.HeatZone
 import br.com.mapp.core.heat.HeatZones
 import br.com.mapp.core.heat.HexMath
+import br.com.mapp.core.heat.HeatCell
+import br.com.mapp.core.heat.ZoneInfo
+import br.com.mapp.core.heat.ZoneSuggest
+import br.com.mapp.core.nav.NavHold
+import br.com.mapp.overlay.NavRelay
 import br.com.mapp.core.model.Platform
 import br.com.mapp.core.model.Zone
 import br.com.mapp.core.repo.OfferRecord
@@ -104,7 +110,8 @@ internal fun HeatMapTab() {
 
     var filter by remember { mutableStateOf(HeatFilter()) }
     var zoom by remember { mutableStateOf(MapViews.CITY_ZOOM) }
-    var selected by remember { mutableStateOf<HeatZone?>(null) }
+    /** Hexágono tocado no mapa: abre o "Ir para lá?" com os números do lugar (tarefa 39). */
+    var tapped by remember { mutableStateOf<HeatTap?>(null) }
     var showFilters by remember { mutableStateOf(false) }
     var toSave by remember { mutableStateOf<HeatZone?>(null) }
     /** Zona com o contorno grosso (tocada na lista); o toque no mapa abre os números dela. */
@@ -128,6 +135,8 @@ internal fun HeatMapTab() {
         working = false
     }
     val grid = heat.grid
+    // O toque no mapa (objeto criado uma vez) lê sempre a grade de agora.
+    val currentGrid by rememberUpdatedState(grid)
     val scale = heat.scale
     val detected = heat.zones
     val categories = heat.categories
@@ -152,10 +161,14 @@ internal fun HeatMapTab() {
             object : org.osmdroid.events.MapEventsReceiver {
                 override fun singleTapConfirmedHelper(p: org.osmdroid.util.GeoPoint?): Boolean {
                     val point = p?.toCore() ?: return false
+                    // Qualquer hexágono pintado (com ou sem zoom) abre o "Ir para lá?"; dentro de uma
+                    // zona detectada, com os números da zona inteira.
                     val hit = overlay.zones.firstOrNull { Geo.contains(it.polygon, point) }
-                    selected = hit
+                    val cell = ZoneSuggest.cellAt(currentGrid, point)
+                    if (hit == null && cell == null) return false
+                    tapped = HeatTap(point = point, cell = cell, zone = hit)
                     highlighted = hit
-                    return hit != null
+                    return true
                 }
 
                 override fun longPressHelper(p: org.osmdroid.util.GeoPoint?): Boolean = false
@@ -239,7 +252,7 @@ internal fun HeatMapTab() {
                     overlay.scale = scale
                     overlay.metric = filter.metric
                     overlay.categoryColors = categoryColors
-                    overlay.highlighted = highlighted ?: selected
+                    overlay.highlighted = highlighted ?: tapped?.zone
                     MapViews.clear(m)
                     m.overlays.add(overlay)
                     // As zonas desenhadas à mão ficam por cima, para dar para comparar.
@@ -324,14 +337,17 @@ internal fun HeatMapTab() {
         )
     }
 
-    selected?.let { zone ->
-        ZoneDetailsDialog(
-            zone = zone,
-            name = labelOf(zone, detected, labels),
-            onDismiss = { selected = null },
-            onSave = {
-                selected = null
-                toSave = zone
+    tapped?.let { tap ->
+        GoThereDialog(
+            tap = tap,
+            zoneName = tap.zone?.let { labelOf(it, detected, labels) },
+            filter = filter,
+            onDismiss = { tapped = null },
+            onSave = tap.zone?.let { zone ->
+                {
+                    tapped = null
+                    toSave = zone
+                }
             },
         )
     }
@@ -523,29 +539,78 @@ private fun ZoneRow(
     )
 }
 
-/** Toque na zona no mapa: os números dela e o botão de salvar. */
+/** Toque no mapa: o ponto, o hexágono pintado debaixo dele e a zona detectada (se cair numa). */
+private data class HeatTap(val point: br.com.mapp.core.model.GeoPoint, val cell: HeatCell?, val zone: HeatZone?)
+
+/**
+ * **"Ir para lá?"** ao tocar num hexágono do mapa de calor (tarefa 39, pedido do dono em 08/12/2026):
+ * os números do lugar — da zona inteira quando o toque cai numa zona detectada, senão os da vizinhança
+ * do hexágono —, a distância de onde você está e o nome do bairro. **Ir** abre a rota até o hexágono
+ * tocado no app de navegação escolhido (Ajustes → Segurar a navegação → *Abrir a rota no*).
+ */
 @Composable
-private fun ZoneDetailsDialog(zone: HeatZone, name: String, onDismiss: () -> Unit, onSave: () -> Unit) {
+private fun GoThereDialog(
+    tap: HeatTap,
+    zoneName: String?,
+    filter: HeatFilter,
+    onDismiss: () -> Unit,
+    onSave: (() -> Unit)?,
+) {
+    val ctx = LocalContext.current
+    val target = tap.cell?.center ?: tap.point
+    val days = filter.period.days
+    val info = remember(tap, filter) {
+        when {
+            tap.zone != null -> ZoneInfo.ofZone(tap.zone, target = target, hours = filter.hours, periodDays = days)
+            tap.cell != null -> ZoneInfo.ofCell(tap.cell, hours = filter.hours, periodDays = days)
+            else -> null
+        }
+    }
+    var distanceKm by remember(tap) { mutableStateOf<Double?>(null) }
+    var place by remember(tap) { mutableStateOf<String?>(null) }
+    LaunchedEffect(tap) {
+        LocationProvider.get(ctx).current()?.let { distanceKm = Geo.haversineKm(it, target) }
+    }
+    LaunchedEffect(tap) {
+        place = GeocodingRepository.get(ctx).neighborhood(target)?.takeIf { it.isNotBlank() }
+    }
+    val app = remember { NavRelay.navApp(ctx, null) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(name) },
+        title = { Text("Ir para ${zoneName ?: place ?: "este ponto"}?") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("${zone.count} chamada(s) · ${zone.accepted} aceita(s)")
-                Text("R\$/km médio: ${Format.perKm(zone.avg(HeatMetric.PER_KM))}")
-                Text("R\$/h médio: ${Format.perHour(zone.avg(HeatMetric.PER_HOUR))}")
-                Text("Lucro médio: ${Format.brl(zone.avg(HeatMetric.PROFIT))}")
-                Text("Valor médio: ${Format.brl(zone.avg(HeatMetric.PRICE))}")
-                zone.topCategory?.let { Text("Modalidade mais vista: $it") }
+                if (info != null) {
+                    ZoneSuggest.lines(info, distanceKm).forEach { Text(it) }
+                }
+                if (zoneName != null && place != null && place != zoneName) {
+                    Text("Bairro: $place", style = MaterialTheme.typography.bodySmall, color = MappColors.TextDim)
+                }
                 Text(
-                    "Área de ${zone.cells.size} quadradinho(s) da grade.",
+                    if (tap.zone != null) {
+                        "Zona de ${tap.zone.cells.size} hexágono(s). A rota vai até o hexágono que você tocou."
+                    } else {
+                        "Números da vizinhança deste hexágono. A rota vai até o meio dele."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MappColors.TextDim,
                 )
             }
         },
-        confirmButton = { TextButton(onClick = onSave) { Text("Salvar como zona") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Fechar") } },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    onDismiss()
+                    NavRelay.openNav(ctx, app, null, null, NavHold.routeTo(target.lat, target.lon))
+                },
+            ) { Text("Ir (${app.label})") }
+        },
+        dismissButton = {
+            Row {
+                if (onSave != null) TextButton(onClick = onSave) { Text("Salvar zona") }
+                TextButton(onClick = onDismiss) { Text("Fechar") }
+            }
+        },
     )
 }
 

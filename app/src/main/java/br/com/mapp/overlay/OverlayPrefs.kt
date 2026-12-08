@@ -9,6 +9,7 @@ import br.com.mapp.core.card.CardFilter
 import br.com.mapp.core.card.CardFilters
 import br.com.mapp.core.card.CardLayout
 import br.com.mapp.core.geo.PhotoView
+import br.com.mapp.core.heat.ZoneAsk
 import br.com.mapp.core.geo.StreetViewBudget
 import br.com.mapp.core.geo.SatelliteZoom
 import br.com.mapp.core.geo.StreetFraming
@@ -61,6 +62,8 @@ object OverlayPrefs {
     const val KEY_OFFLINE_PAUSED_SHIFT = "offline_paused_shift"
     const val KEY_ACCEPT_MIN = "accept_min"
     const val KEY_CANCEL_MAX = "cancel_max"
+    const val KEY_ZONE_IDLE_MIN = "zone_idle_min"
+    const val KEY_ZONE_AFTER_RIDE = "zone_after_ride"
 
     fun of(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(NAME, Context.MODE_PRIVATE)
@@ -106,6 +109,24 @@ object OverlayPrefs {
 
     fun setOfflinePauseMinutes(context: Context, minutes: Int) {
         of(context).edit().putInt(KEY_OFFLINE_PAUSE_MIN, OfflinePause.sanitize(minutes)).apply()
+    }
+
+    /**
+     * "Ir para lá?" parado (tarefa 33): minutos online sem oferta antes de sugerir a zona quente mais
+     * próxima (`core/heat/ZoneAsk`). 0 = desligado; padrão 10 min.
+     */
+    fun zoneIdleMinutes(context: Context): Int =
+        ZoneAsk.sanitize(of(context).getInt(KEY_ZONE_IDLE_MIN, ZoneAsk.DEFAULT_MINUTES))
+
+    fun setZoneIdleMinutes(context: Context, minutes: Int) {
+        of(context).edit().putInt(KEY_ZONE_IDLE_MIN, ZoneAsk.sanitize(minutes)).apply()
+    }
+
+    /** "Ir para lá?" ao terminar a corrida sem outra na fila (tarefa 40). Padrão ligado. */
+    fun isZoneAfterRideOn(context: Context): Boolean = of(context).getBoolean(KEY_ZONE_AFTER_RIDE, true)
+
+    fun setZoneAfterRideOn(context: Context, on: Boolean) {
+        of(context).edit().putBoolean(KEY_ZONE_AFTER_RIDE, on).apply()
     }
 
     /** `startedAt` da jornada que a pausa por offline pausou (0 = nenhuma): ela volta sozinha ao ficar online. */
