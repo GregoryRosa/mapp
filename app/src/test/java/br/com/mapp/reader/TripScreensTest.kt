@@ -485,6 +485,42 @@ class TripScreensTest {
         assertEquals(1, m.idleStays(22 * min).finishedUnseen)
     }
 
+    @Test fun busca_cancelada_vista_tarde_continua_cancelada() {
+        // Registro de 07/12/2026 (Uber hoje R$ 242,95; o MApp somava R$ 9,19 a mais): Jonathan, Comfort
+        // R$ 9,19 (busca 4 min + viagem 6 min), aceito aos 17 s; o motorista foi para o Waze e a tela
+        // inicial só foi lida aos 6 min 14 s (sem embarque). A confirmação 3 min depois passava do ¾ do
+        // previsto e a busca cancelada entrava como finalizada. O tempo conta até a 1ª leitura.
+        val s = 1_000L
+        val m = TripMatcher<String>()
+        m.offerSeen("jonathan", 0, pickupKm = 2.0, tripKm = 2.7, expectedMs = 10 * min, pickupMin = 4)
+        assertEquals("jonathan", m.onStage(accepted("jonathan", km = 6.9), 17 * s).count); m.markCounted("jonathan")
+        val volta = m.idleStays(6 * min + 14 * s)
+        assertEquals(0, volta.finishedUnseen)
+        assertTrue(volta.cancelledPickup)
+        assertEquals(0, m.openRides)
+        // Tela inicial vista só depois do tempo da corrida inteira: continua finalizada (embarque não lido).
+        val n = TripMatcher<String>()
+        n.offerSeen("bia", 0, expectedMs = 10 * min)
+        n.onStage(accepted("bia"), 17 * s); n.markCounted("bia")
+        assertEquals(1, n.idleStays(8 * min).finishedUnseen)
+    }
+
+    @Test fun tela_de_fim_relida_depois_de_fechar_nao_vira_corrida_sem_aceite() {
+        // Registro de 07/12/2026: fim da Martha às 22:17:37, a Uber alternou com "Destino de martha" e
+        // mostrou "Como foi a viagem?" de novo 1 s depois → "Corrida finalizada, mas não vi o aceite".
+        val s = 1_000L
+        val m = TripMatcher<String>()
+        m.offerSeen("martha", 0, expectedMs = 44 * min)
+        m.onStage(accepted("martha"), 13 * s); m.markCounted("martha")
+        m.onStage(onTrip("martha"), 6 * min + 40 * s)
+        assertFalse(m.onStage(finished, 42 * min + 48 * s).lateFinish)    // fim de verdade
+        assertEquals(0, m.openRides)
+        assertNull(m.onStage(onTrip("martha"), 42 * min + 49 * s).count)  // tela de fundo
+        assertTrue(m.onStage(finished, 42 * min + 49 * s).lateFinish)     // a mesma, relida: sem aviso
+        // Fim de corrida que o MApp não viu, bem depois: continua avisando.
+        assertFalse(m.onStage(finished, 70 * min).lateFinish)
+    }
+
     @Test fun tela_inicial_de_um_app_nao_fecha_corrida_de_outro() {
         // Corrida da 99 em andamento; a Uber continua ligada em "Procurando viagens".
         val m = TripMatcher<String>()
