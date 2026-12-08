@@ -75,6 +75,7 @@ import br.com.mapp.core.shift.PeriodMath
 import br.com.mapp.core.shift.PeriodTotals
 import br.com.mapp.overlay.ShiftTracker
 import br.com.mapp.ui.MappColors
+import br.com.mapp.ui.SupportTopButton
 import kotlinx.coroutines.delay
 import java.time.ZoneId
 
@@ -90,7 +91,11 @@ internal fun BackTopBar(title: String, onBack: () -> Unit, actions: @Composable 
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar")
             }
         },
-        actions = actions,
+        actions = {
+            actions()
+            // Suporte em toda barra do topo (tarefa 17); some sozinho nas telas de suporte.
+            SupportTopButton()
+        },
     )
 }
 

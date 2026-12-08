@@ -81,7 +81,8 @@ import java.time.ZoneId
 /**
  * Tela inicial: só o **Hoje** (tarefa 14, 08/12/2026) — ligar/parar o copiloto, status da jornada, lucro
  * líquido, meta do dia, bruto, R$/h e corridas. Ligar sozinho, pausa offline, permissões, navegação e
- * diagnóstico ficam em **Ajustes** (⚙ no topo); permissão faltando aparece aqui só como um aviso.
+ * diagnóstico ficam em **Ajustes** (⚙ no topo, ao lado do suporte); permissão faltando aparece aqui só
+ * como um aviso.
  */
 @Composable
 fun HomeScreen(onNavigate: (String) -> Unit) {
@@ -122,9 +123,11 @@ fun HomeScreen(onNavigate: (String) -> Unit) {
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text("MApp", style = MaterialTheme.typography.titleLarge, color = MappColors.Text)
-                    Text("Copiloto · versão $version", style = MaterialTheme.typography.labelMedium, color = MappColors.Teal)
+                    // Curto: o cabeçalho ainda tem o selo, o suporte e os Ajustes.
+                    Text("versão $version", style = MaterialTheme.typography.labelMedium, color = MappColors.Teal, maxLines = 1)
                 }
                 StatusPill(running)
+                SupportTopButton()
                 IconButton(onClick = { onNavigate(Routes.SETTINGS) }) {
                     Icon(Icons.Outlined.Settings, contentDescription = "Ajustes", tint = MappColors.Teal)
                 }

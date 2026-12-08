@@ -205,7 +205,7 @@ fun HistoryScreen(onBack: () -> Unit) {
                         item {
                             EmptyText(
                                 "Nenhuma corrida aceita hoje. Elas entram aqui sozinhas quando o MApp vê a tela " +
-                                    "\"Encontro com…\" ou quando você toca +1. Também dá para marcar na aba Todas.",
+                                    "\"Encontro com…\". Também dá para marcar na aba Todas.",
                             )
                         }
                     } else {

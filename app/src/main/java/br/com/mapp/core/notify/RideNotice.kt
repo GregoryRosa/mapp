@@ -1,5 +1,6 @@
 package br.com.mapp.core.notify
 
+import br.com.mapp.core.card.SignalMark
 import br.com.mapp.core.engine.OfferEvaluator
 import br.com.mapp.core.geo.Geo
 import br.com.mapp.core.model.EvaluatedOffer
@@ -98,7 +99,8 @@ object RideNotices {
             render(NoticeLine.TITLE).ifEmpty { null },
         ).joinToString(" · ").ifEmpty { "Corrida aceita" }
         val hasStops = RideRoute.stopCount(offer.raw) > 0
-        val title = "${if (hasStops) STOP_DOT else dot(offer.signal)} $head"
+        // Com parada: roxo + o símbolo do semáforo (a decisão não some atrás da cor da parada).
+        val title = "${if (hasStops) STOP_DOT + dot(offer.signal) else dot(offer.signal)} $head"
         val details = NoticeLine.entries.filter { it.expanded }.map(::render).filter { it.isNotEmpty() }.take(MAX_DETAILS)
         return RideNotice(
             title = title,
@@ -254,9 +256,6 @@ object RideNotices {
     /** Corrida com parada: roxo no lugar do semáforo (mesma cor do Card). */
     private const val STOP_DOT = "🟣"
 
-    private fun dot(signal: Signal): String = when (signal) {
-        Signal.GREEN -> "🟢"
-        Signal.YELLOW -> "🟡"
-        Signal.RED -> "🔴"
-    }
+    /** ✅ / ⚠️ / ❌: forma diferente em cada cor (tarefa 9, daltonismo), não só a bolinha colorida. */
+    private fun dot(signal: Signal): String = SignalMark.emoji(signal)
 }

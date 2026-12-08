@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,7 +51,7 @@ object Routes {
     const val SHIFTS = "shifts"
     /** Ajustes: copiloto (ligar sozinho, pausa offline), permissões, navegação e diagnóstico do leitor. */
     const val SETTINGS = "settings"
-    /** Chat com o suporte e report de bug (botão no canto de todas as telas). */
+    /** Chat com o suporte e report de bug (botão na barra do topo de todas as telas). */
     const val SUPPORT = "support"
     /** Painel de chamados — só a conta do dono passa do login. */
     const val ADMIN = "admin"
@@ -137,7 +138,6 @@ private fun MappGate() {
                     SupportOrigin.capture(ScreenNames.PAYWALL)
                     screen = Routes.SUPPORT
                 },
-                onAdmin = { screen = Routes.ADMIN },
             )
         }
         return
@@ -150,21 +150,23 @@ private fun MappGate() {
 private fun MappShell() {
     val nav = rememberNavController()
     Box(Modifier.fillMaxSize()) {
-        MappNavHost(nav)
-        // Botão de suporte no canto de todas as telas (menos nas próprias telas de suporte).
         val entry by nav.currentBackStackEntryAsState()
         val route = entry?.destination?.route
+        // Botão de suporte na barra do topo de todas as telas (menos nas próprias telas de suporte).
+        val support: (() -> Unit)? = if (route == Routes.SUPPORT || route == Routes.ADMIN) null else {
+            {
+                SupportOrigin.capture(route)
+                nav.navigate(Routes.SUPPORT) { launchSingleTop = true }
+            }
+        }
+        CompositionLocalProvider(LocalSupportAction provides support) {
+            MappNavHost(nav)
+        }
         // Viagem lida na Uber pelo "Inserir viagem da Uber": o formulário fica na tela de Ofertas.
         val captured by TripCapture.result.collectAsStateWithLifecycle()
         LaunchedEffect(captured != null, route) {
             if (captured != null && route != null && route != Routes.HISTORY) {
                 nav.navigate(Routes.HISTORY) { launchSingleTop = true }
-            }
-        }
-        if (route != Routes.SUPPORT && route != Routes.ADMIN) {
-            SupportFab {
-                SupportOrigin.capture(route)
-                nav.navigate(Routes.SUPPORT)
             }
         }
     }

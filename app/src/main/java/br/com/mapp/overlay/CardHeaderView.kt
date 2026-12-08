@@ -24,6 +24,7 @@ import br.com.mapp.core.card.CardFilters
 import br.com.mapp.core.card.CardLayout
 import br.com.mapp.core.card.CardMetric
 import br.com.mapp.core.card.CardValues
+import br.com.mapp.core.card.SignalMark
 import br.com.mapp.core.model.EvaluatedOffer
 import br.com.mapp.core.model.FilterProfile
 import br.com.mapp.core.model.Signal
@@ -41,6 +42,17 @@ import br.com.mapp.maps.MapViews
 class CardHeaderView(private val context: Context, private val trailing: List<TextView> = emptyList()) {
     private val density = context.resources.displayMetrics.density
 
+    /**
+     * Selo do semáforo (tarefa 9): bolinha na cor da decisão com ✓ / ! / ✕ — a forma diz o mesmo que a
+     * cor (daltonismo) e o selo continua lá quando o fundo é do filtro ou o roxo da parada.
+     */
+    private val signalBadge = TextView(context).apply {
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        typeface = Typeface.DEFAULT_BOLD
+        gravity = Gravity.CENTER
+        includeFontPadding = false
+        background = GradientDrawable().apply { shape = GradientDrawable.OVAL }
+    }
     private val platformChip = TextView(context).apply {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
         typeface = Typeface.DEFAULT_BOLD
@@ -57,6 +69,7 @@ class CardHeaderView(private val context: Context, private val trailing: List<Te
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         minimumHeight = dp(40)
+        addView(signalBadge, LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginEnd = dp(6) })
         addView(platformChip, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(6) })
         addView(topText, LinearLayout.LayoutParams(0, WRAP, 1f))
         trailing.forEach { addView(it) }
@@ -99,6 +112,7 @@ class CardHeaderView(private val context: Context, private val trailing: List<Te
         val fg = if (darkText) DARK_TEXT else WHITE
         view.background = ColorDrawable(paint ?: if (withStop) STOP_PURPLE else signalColor(o.signal))
         trailing.forEach { it.setTextColor(fg) }
+        bindBadge(o.signal, fg, layout.topFont / 100f)
 
         platformChip.visibility = if (layout.showPlatform) View.VISIBLE else View.GONE
         platformChip.text = o.raw.platform.label
@@ -130,6 +144,23 @@ class CardHeaderView(private val context: Context, private val trailing: List<Te
         rows.forEach { addressBox.addView(addressRow(it, fg, layout.addressFont / 100f), LinearLayout.LayoutParams(MATCH, WRAP)) }
 
         bindTags(filters, fg)
+    }
+
+    /** Selo ✓ / ! / ✕ na cor do semáforo, com borda na cor do texto (aparece também sobre o próprio semáforo). */
+    private fun bindBadge(signal: Signal, fg: Int, scale: Float) {
+        signalBadge.text = SignalMark.symbol(signal)
+        signalBadge.contentDescription = "Semáforo: " + SignalMark.label(signal)
+        signalBadge.setTextColor(if (signal == Signal.YELLOW) DARK_TEXT else WHITE)
+        signalBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f * scale)
+        val size = dp(Math.round(26 * scale))
+        signalBadge.layoutParams = (signalBadge.layoutParams as LinearLayout.LayoutParams).apply {
+            width = size
+            height = size
+        }
+        (signalBadge.background as GradientDrawable).apply {
+            setColor(signalColor(signal))
+            setStroke(dp(2), fg)
+        }
     }
 
     /** Até [MAX_TAGS] etiquetas ("Área de risco", "Aeroporto"…) e "+2" para as que não couberam. */
@@ -226,15 +257,16 @@ class CardHeaderView(private val context: Context, private val trailing: List<Te
     }
 
     private fun cell(metric: CardMetric, o: EvaluatedOffer, profile: FilterProfile?, fg: Int, valueSp: Float, scale: Float): View {
+        val tone = CardValues.tone(metric, o, profile)
         val label = TextView(context).apply {
-            text = CardValues.shortLabel(metric)
+            // Símbolo antes do nome (✓ R$/km, ! R$/h, ✕ Busca): a barrinha diz pela cor, o símbolo pela forma.
+            text = tone?.let { SignalMark.symbol(it) + " " + CardValues.shortLabel(metric) } ?: CardValues.shortLabel(metric)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f * scale)
             setTextColor(fg)
             alpha = 0.85f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
-        val tone = CardValues.tone(metric, o, profile)
         val bar = View(context).apply {
             background = GradientDrawable().apply {
                 cornerRadius = dp(2).toFloat()
