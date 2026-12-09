@@ -2,6 +2,9 @@ package br.com.mapp.core.heat
 
 import br.com.mapp.core.geo.Geo
 import br.com.mapp.core.model.GeoPoint
+import br.com.mapp.core.model.Zone
+import br.com.mapp.core.model.ZoneType
+import br.com.mapp.core.pin.ZonePin
 import br.com.mapp.core.shift.ShiftMath
 import java.time.Instant
 import java.time.ZoneId
@@ -13,6 +16,9 @@ import java.time.ZoneId
  * - 39: tocar num hexágono do mapa de calor abre o pop-up com os números do lugar e "Ir para lá".
  * - 40: corrida finalizada sem outra na fila → o MApp sugere a zona quente mais próxima que vale a pena.
  * - 33: X minutos online sem oferta → a mesma sugestão, no mesmo pop-up (igual ao "Quem cancelou?").
+ * - **Minhas zonas e pins** (pedido do dono, 09/12/2026): as zonas de **alta demanda** desenhadas em Zonas e
+ *   os pins 📍 de demanda marcados no "M" ([MyPlace]) entram na sugestão junto das zonas do mapa de calor —
+ *   vale a mais perto. Zona perigosa nunca; personalizada também não (pode ser posto, casa…).
  *
  * Nunca decide nada pelo motorista: só pergunta, e "Ir" abre a rota no app de navegação escolhido.
  */
@@ -35,6 +41,10 @@ data class ZoneInfo(
     val hours: HeatHours? = null,
     /** Dias de histórico olhados. */
     val periodDays: Int = ZoneSuggest.PERIOD_DAYS,
+    /** De onde veio o lugar: mapa de calor, zona desenhada ou pin do motorista. */
+    val kind: PlaceKind = PlaceKind.HEAT,
+    /** Nome da zona desenhada pelo motorista (null no mapa de calor e no pin). */
+    val placeName: String? = null,
 ) {
     companion object {
         /** Hexágono tocado: os números da vizinhança que dão a cor dele. */
@@ -76,8 +86,83 @@ data class ZoneInfo(
     }
 }
 
-/** Sugestão de zona: o lugar, a distância até ele e o miolo da zona (para o nome do bairro). */
-data class ZoneSuggestion(val info: ZoneInfo, val distanceKm: Double, val zone: HeatZone)
+/** De onde veio o lugar sugerido. */
+enum class PlaceKind {
+    /** Zona detectada pelo mapa de calor (histórico de ofertas). */
+    HEAT,
+    /** Zona de alta demanda desenhada pelo motorista em Zonas. */
+    MY_ZONE,
+    /** Pin 📍 de alta demanda marcado no "M". */
+    MY_PIN,
+}
+
+/**
+ * Lugar de alta demanda marcado pelo motorista (pedido do dono, 09/12/2026): zona desenhada ou pin. A rota
+ * vai para [target] (miolo da zona ou o próprio pin); [polygon] vazio = pin.
+ */
+data class MyPlace(
+    val kind: PlaceKind,
+    val target: GeoPoint,
+    val name: String? = null,
+    val polygon: List<GeoPoint> = emptyList(),
+) {
+    /** O motorista já está aqui: dentro da zona ou a menos de [ZoneSuggest.HERE_KM] do miolo/pin. */
+    fun isHere(p: GeoPoint): Boolean =
+        Geo.contains(polygon, p) || Geo.haversineKm(p, target) < ZoneSuggest.HERE_KM
+
+    /** Oferta que conta nos números do lugar: dentro da zona ou até [PIN_AREA_KM] do pin. */
+    fun covers(p: GeoPoint): Boolean =
+        if (polygon.size >= 3) Geo.contains(polygon, p) else Geo.haversineKm(p, target) <= PIN_AREA_KM
+
+    companion object {
+        /** Raio em volta do pin para os números do pop-up (o pin marca um ponto, a demanda é o entorno). */
+        const val PIN_AREA_KM = 0.4
+    }
+}
+
+object MyPlaces {
+
+    /**
+     * Zonas de **alta demanda** desenhadas e pins de demanda. Perigosa nunca é destino; personalizada
+     * pode ser qualquer coisa (posto, casa), então também fica fora.
+     */
+    fun of(zones: List<Zone>, pins: List<ZonePin>): List<MyPlace> =
+        zones.filter { it.type == ZoneType.HIGH_DEMAND && it.polygon.size >= 3 }.map { z ->
+            MyPlace(PlaceKind.MY_ZONE, center(z.polygon), z.name.trim().takeIf { it.isNotEmpty() }, z.polygon)
+        } + pins.filter { it.type == ZoneType.HIGH_DEMAND }.map { MyPlace(PlaceKind.MY_PIN, it.point) }
+
+    /**
+     * Miolo da zona desenhada: centroide do polígono (plano, bom para o tamanho de um bairro). Zona em "U"
+     * com o centroide do lado de fora: o vértice mais perto dele (a rota chega na borda da zona).
+     */
+    fun center(polygon: List<GeoPoint>): GeoPoint {
+        val avg = GeoPoint(polygon.sumOf { it.lat } / polygon.size, polygon.sumOf { it.lon } / polygon.size)
+        var area = 0.0
+        var cx = 0.0
+        var cy = 0.0
+        for (i in polygon.indices) {
+            val a = polygon[i]
+            val b = polygon[(i + 1) % polygon.size]
+            val x0 = a.lon - avg.lon
+            val y0 = a.lat - avg.lat
+            val x1 = b.lon - avg.lon
+            val y1 = b.lat - avg.lat
+            val cross = x0 * y1 - x1 * y0
+            area += cross
+            cx += (x0 + x1) * cross
+            cy += (y0 + y1) * cross
+        }
+        val c = if (kotlin.math.abs(area) < 1e-14) avg else GeoPoint(avg.lat + cy / (3 * area), avg.lon + cx / (3 * area))
+        if (Geo.contains(polygon, c)) return c
+        return polygon.minByOrNull { Geo.haversineKm(it, c) } ?: c
+    }
+}
+
+/**
+ * Sugestão de zona: o lugar, a distância até ele e a zona do mapa de calor (null = zona ou pin do
+ * motorista).
+ */
+data class ZoneSuggestion(val info: ZoneInfo, val distanceKm: Double, val zone: HeatZone? = null)
 
 /** Resultado da procura por uma zona que vale a pena. */
 sealed interface SuggestResult {
@@ -130,6 +215,10 @@ object ZoneSuggest {
      * sem zona boa nele, o dia todo. Vale a pena = zona de chamadas (mapa "Chamadas") com pelo menos
      * [MIN_CALLS], até [maxKm] e fora de zona perigosa desenhada ([avoid]). Já estando numa zona quente
      * (dentro dela ou a menos de [HERE_KM] do miolo) = [SuggestResult.AlreadyThere].
+     *
+     * [mine] = zonas e pins de alta demanda do motorista ([MyPlaces.of]): valem sempre (não precisam de
+     * histórico) e entram na disputa pela distância — **se o lugar dele estiver mais perto que a zona do
+     * mapa de calor, é ele que vai no pop-up**. Já estando num deles = [SuggestResult.AlreadyThere].
      */
     fun suggest(
         points: List<HeatPoint>,
@@ -138,14 +227,65 @@ object ZoneSuggest {
         zone: ZoneId = ZoneId.systemDefault(),
         avoid: List<List<GeoPoint>> = emptyList(),
         maxKm: Double = MAX_KM,
+        mine: List<MyPlace> = emptyList(),
     ): SuggestResult {
-        val windows = listOf(hoursAround(now, zone), null)
-        for (hours in windows) {
-            val result = suggestIn(points, here, now, zone, hours, avoid, maxKm)
-            if (result != SuggestResult.None) return result
+        if (mine.any { it.isHere(here) }) return SuggestResult.AlreadyThere
+        var heat: SuggestResult = SuggestResult.None
+        for (hours in listOf(hoursAround(now, zone), null)) {
+            heat = suggestIn(points, here, now, zone, hours, avoid, maxKm)
+            if (heat != SuggestResult.None) break
         }
-        return SuggestResult.None
+        if (heat == SuggestResult.AlreadyThere) return heat
+        val own = nearestMine(points, here, now, zone, avoid, maxKm, mine) ?: return heat
+        val fromHeat = (heat as? SuggestResult.Go)?.suggestion
+        return if (fromHeat == null || own.distanceKm <= fromHeat.distanceKm) SuggestResult.Go(own) else heat
     }
+
+    /** Zona ou pin do motorista mais perto, até [maxKm] e fora de zona perigosa, com os números de lá. */
+    private fun nearestMine(
+        points: List<HeatPoint>,
+        here: GeoPoint,
+        now: Long,
+        zone: ZoneId,
+        avoid: List<List<GeoPoint>>,
+        maxKm: Double,
+        mine: List<MyPlace>,
+    ): ZoneSuggestion? {
+        val (place, km) = mine
+            .map { it to Geo.haversineKm(here, it.target) }
+            .filter { (p, km) -> km <= maxKm && avoid.none { poly -> Geo.contains(poly, p.target) } }
+            .minByOrNull { it.second }
+            ?: return null
+        return ZoneSuggestion(placeInfo(points, place, now, zone), km)
+    }
+
+    /**
+     * Números do lugar do motorista: as coletas que caíram nele (zona) ou em volta (pin) neste horário
+     * dos últimos [PERIOD_DAYS] dias; sem nenhuma, o dia todo; sem nenhuma, só o lugar (0 chamadas).
+     */
+    fun placeInfo(points: List<HeatPoint>, place: MyPlace, now: Long, zone: ZoneId = ZoneId.systemDefault()): ZoneInfo {
+        for (hours in listOf(hoursAround(now, zone), null)) {
+            val filter = HeatFilter(metric = HeatMetric.CALLS, period = HeatPeriod.DAYS_30, hours = hours)
+            val inside = HeatPoints.filter(points, filter, now, zone).filter { place.covers(it.point) }
+            if (inside.isEmpty()) continue
+            return ZoneInfo(
+                target = place.target,
+                calls = inside.size,
+                accepted = inside.count { it.accepted },
+                perKm = inside.mapNotNull { it.perKm }.averageOrNull(),
+                perHour = inside.mapNotNull { it.perHour }.averageOrNull(),
+                profit = inside.mapNotNull { it.profit }.averageOrNull(),
+                price = inside.map { it.price }.averageOrNull(),
+                topCategory = inside.mapNotNull { it.category }.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key,
+                hours = hours,
+                kind = place.kind,
+                placeName = place.name,
+            )
+        }
+        return ZoneInfo(target = place.target, calls = 0, accepted = 0, kind = place.kind, placeName = place.name)
+    }
+
+    private fun List<Double>.averageOrNull(): Double? = if (isEmpty()) null else average()
 
     private fun suggestIn(
         points: List<HeatPoint>,
@@ -192,12 +332,18 @@ object ZoneSuggest {
      */
     fun lines(info: ZoneInfo, distanceKm: Double?): List<String> {
         val out = ArrayList<String>()
+        mineLabel(info)?.let { out.add("⭐ $it") }
         val whenText = info.hours?.takeUnless { it.isAll }?.let { "das ${it.label}" } ?: "no dia todo"
-        val where = distanceKm?.let { "📍 ${distance(it)} daqui · " } ?: ""
+        val where = distanceKm?.let { "📍 ${distance(it)} daqui" }
         val calls = if (info.calls == 1) "1 chamada" else "${info.calls} chamadas"
         val around = info.nearby?.takeIf { it >= info.calls + 1 }?.let { " (~${it.toInt()} por perto)" } ?: ""
         val period = if (info.periodDays > 0) "últimos ${info.periodDays} dias" else "todo o histórico"
-        out.add("$where$calls$around $whenText, $period")
+        if (info.calls > 0 || info.kind == PlaceKind.HEAT) {
+            out.add(listOfNotNull(where, "$calls$around $whenText, $period").joinToString(" · "))
+        } else {
+            // Lugar do motorista sem oferta registrada ali: vale pela marcação dele.
+            out.add(listOfNotNull(where, "sem ofertas registradas ali ainda").joinToString(" · "))
+        }
         val money = listOfNotNull(
             info.perKm?.let { "${ShiftMath.money(it)}/km" },
             info.perHour?.let { "${ShiftMath.money(it)}/h" },
@@ -211,6 +357,13 @@ object ZoneSuggest {
         )
         if (extra.isNotEmpty()) out.add(extra.joinToString(" · "))
         return out
+    }
+
+    /** Linha de cima do pop-up para o lugar do motorista (o nome da zona vai no título; null = mapa de calor). */
+    fun mineLabel(info: ZoneInfo): String? = when (info.kind) {
+        PlaceKind.HEAT -> null
+        PlaceKind.MY_ZONE -> "Sua zona de alta demanda"
+        PlaceKind.MY_PIN -> "Seu pin de alta demanda"
     }
 
     /** "800 m" ou "2,4 km". */
