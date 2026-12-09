@@ -1673,6 +1673,8 @@ class OverlayService : LifecycleService() {
             Log.w(TAG, "Sem leitor nem permissão de sobreposição; ícone e cartão não exibidos")
             return
         }
+        // Aviso de 1.000 imagens do Google que ficou guardado sem onde aparecer.
+        PhotoAlert.showPending(this)
         bubble = QuickBubbleView(next, bubbleActions, lifecycleScope).also {
             // Copiloto ligado pela tela do MApp: o "M" nasce escondido e aparece quando o app sai da frente.
             it.setAppOpen(AppScreen.open.value, animate = false)
