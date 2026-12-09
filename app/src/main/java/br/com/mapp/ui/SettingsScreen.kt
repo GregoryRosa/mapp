@@ -418,8 +418,8 @@ private fun NextStreetCard(refresh: Int) {
                 Text(
                     "Com o Waze ou o Google Maps navegando, o MApp lê a próxima rua da instrução (\"vire na R. Leme\") " +
                         "e mostra a foto dela no canto de cima, à direita, perto da curva — para ver antes se é asfalto " +
-                        "ou terra. Toque na foto para trocar o tamanho (Pequena → Média → Grande), arraste para mudar de lugar, " +
-                        "segure para fechar.",
+                        "ou terra. Toque na foto para trocar o tamanho, arraste para mudar de lugar (fica salvo), segure " +
+                        "para fechar.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MappColors.TextDim,
                 )
@@ -436,7 +436,7 @@ private fun NextStreetCard(refresh: Int) {
             Spacer(Modifier.height(10.dp))
             Text("Tamanho da foto", style = MaterialTheme.typography.titleSmall, color = MappColors.Text)
             Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 NextStreetSize.entries.forEach { s ->
                     FilterChip(
                         selected = s == size,
@@ -444,10 +444,15 @@ private fun NextStreetCard(refresh: Int) {
                             size = s
                             OverlayPrefs.setNextStreetSize(ctx, s)
                         },
-                        label = { Text(s.label) },
+                        label = { Text("${s.label} ${s.percent}") },
                     )
                 }
             }
+            Text(
+                "% da largura da tela. Onde você soltar a foto depois de arrastar fica salvo para as próximas.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MappColors.TextDim,
+            )
             TextButton(
                 onClick = {
                     OverlayPrefs.clearNextStreetPosition(ctx)

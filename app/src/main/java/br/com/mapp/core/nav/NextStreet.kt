@@ -79,18 +79,27 @@ object NavTurns {
 
 /** Tamanho da foto no canto da tela (Ajustes → Foto da próxima rua): fração da largura da tela. */
 enum class NextStreetSize(val id: String, val label: String, val widthFraction: Double) {
-    // Bem diferentes entre si (correção de 09/12/2026: 30/36/44% quase não se distinguiam).
-    SMALL("p", "Pequena", 0.30),
-    MEDIUM("m", "Média", 0.45),
-    LARGE("g", "Grande", 0.62);
+    // Quatro tamanhos (pedido do dono, 09/12/2026): 30, 45, 75 e 100% da largura da tela.
+    TINY("xs", "Muito pequena", 0.30),
+    SMALL("sm", "Pequena", 0.45),
+    MEDIUM("md", "Média", 0.75),
+    LARGE("lg", "Grande", 1.00);
 
-    /** Tocar na foto: Pequena → Média → Grande → Pequena (o mesmo tamanho dos Ajustes). */
+    /** "45%". */
+    val percent: String get() = "${(widthFraction * 100).toInt()}%"
+
+    /** Tocar na foto: Muito pequena → Pequena → Média → Grande → Muito pequena (o mesmo tamanho dos Ajustes). */
     fun next(): NextStreetSize = entries[(ordinal + 1) % entries.size]
 
     companion object {
-        val DEFAULT = MEDIUM
+        /** A mesma largura do padrão anterior (45%). */
+        val DEFAULT = SMALL
 
-        fun fromId(id: String?): NextStreetSize = entries.firstOrNull { it.id == id } ?: DEFAULT
+        /** Nomes salvos pelas versões anteriores (3 tamanhos: p = 30%, m = 45%, g = 62%) → o mais perto. */
+        private val LEGACY = mapOf("p" to TINY, "m" to SMALL, "g" to MEDIUM)
+
+        fun fromId(id: String?): NextStreetSize =
+            entries.firstOrNull { it.id == id } ?: id?.let { LEGACY[it] } ?: DEFAULT
     }
 }
 
