@@ -417,7 +417,8 @@ private fun NextStreetCard(refresh: Int) {
                 Text("Foto da próxima rua", style = MaterialTheme.typography.titleMedium)
                 Text(
                     "Com o Waze ou o Google Maps navegando, o MApp lê a próxima rua da instrução (\"vire na R. Leme\") " +
-                        "e mostra a foto dela no canto de cima, à direita, perto da curva — para ver antes se é asfalto " +
+                        "e mostra a foto dela no canto de cima, à direita, assim que a navegação mostra a próxima rua, com o " +
+                        "mesmo ângulo da foto do Card — para ver antes se é asfalto " +
                         "ou terra. Toque na foto para trocar o tamanho, arraste para mudar de lugar (fica salvo), segure " +
                         "para fechar.",
                     style = MaterialTheme.typography.bodySmall,

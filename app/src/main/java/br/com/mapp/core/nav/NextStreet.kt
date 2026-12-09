@@ -1,6 +1,8 @@
 package br.com.mapp.core.nav
 
+import br.com.mapp.core.geo.StreetFraming
 import br.com.mapp.core.geo.StreetView
+import br.com.mapp.core.geo.StreetZoom
 import br.com.mapp.core.model.GeoPoint
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,6 +22,24 @@ data class MoveFix(val point: GeoPoint, val bearing: Double?, val speed: Double?
  * rumo do carro, olhando a esquina de frente, quando [ahead]).
  */
 data class StreetShot(val turnPoint: GeoPoint, val lookFrom: GeoPoint, val heading: Double, val ahead: Boolean)
+
+/** Como buscar a foto da manobra ([NextStreet.fetchMode]). */
+enum class NextFetch {
+    /** Esquina estimada pelo GPS + rumo ([NextStreet.plan]). */
+    PRECISE,
+
+    /** A rua da instrução pelo nome, pelo Geocoder perto da esquina estimada ou de onde o motorista está. */
+    BY_NAME,
+
+    /** Ainda não: falta a posição, ou o rumo de quem acabou de ligar o GPS perto da curva. */
+    WAIT,
+
+    /** Sem foto ("siga em frente"). */
+    NONE,
+}
+
+/** Câmera da foto da próxima rua: rumo, inclinação para baixo e campo de visão (os do Card). */
+data class NextCamera(val heading: Double, val pitchDown: Int, val fov: Int)
 
 /** De onde veio a leitura da tela da navegação. */
 enum class NavSource(val label: String) { TREE("texto"), IMAGE("imagem") }
@@ -47,8 +67,8 @@ object NavTurns {
 
     /**
      * **Teste** (Ajustes → Foto da próxima rua → *Testar com o Google Maps*, pedido do dono em 09/12/2026): até
-     * esta hora o leitor lê a navegação mesmo com o copiloto parado e sem jornada, e a foto sai sem precisar andar
-     * ([NextStreet.testByName]). 0 = sem teste.
+     * esta hora o leitor lê a navegação mesmo com o copiloto parado e sem jornada, e a foto sai na hora, sem
+     * precisar andar ([NextStreet.fetchMode] com `test`). 0 = sem teste.
      */
     @Volatile
     var testUntil: Long = 0L
@@ -108,19 +128,26 @@ enum class NextStreetSize(val id: String, val label: String, val widthFraction: 
  * Street View da rua em que vai virar, para ver antes se ela é asfaltada ou de terra. Kotlin puro, testes em
  * `NextStreetTest`.
  *
- * A esquina é estimada pelo GPS: a posição andando a distância da instrução ("450 m") no rumo atual. A foto é
- * pedida perto da curva ([FETCH_WITHIN_M]) — longe, a rota pode fazer curva e a estimativa erra. Com o lado
- * conhecido, a câmera olha **para dentro da rua nova** (rumo do carro ± o ângulo da manobra); sem o lado (leitura
- * pela imagem: a seta é desenho), o rumo vem do ponto da rua achado pelo Geocoder, ou a foto olha a esquina de
- * frente, um pouco antes dela.
+ * **A foto sai assim que a navegação mostra a próxima rua, a qualquer distância** (pedido do dono, 09/12/2026 —
+ * antes só perto da curva). Como buscar ([fetchMode]): perto da curva ([FETCH_WITHIN_M]) e andando, a esquina é
+ * estimada pelo GPS — a posição andando a distância da instrução ("450 m") no rumo atual — e, com o lado
+ * conhecido, a foto é de **dentro da rua nova** ([plan]); longe (a rota pode fazer curva e a estimativa erra) ou
+ * parado, a rua da instrução **pelo nome**, achada pelo Geocoder perto da esquina estimada (ou de onde o
+ * motorista está). Uma foto por manobra.
+ *
+ * **A câmera é a do Card** ([camera], pedido do dono, 09/12/2026): o enquadramento (Rua/Fachada/Mista), a
+ * inclinação e o zoom escolhidos em Card → Card de corridas → Fotos da rua.
  */
 object NextStreet {
 
-    /** A foto é pedida quando a manobra fica a esta distância ou menos. */
+    /** Até esta distância da curva a esquina é estimada pelo GPS ([plan]); mais longe, a rua vai pelo nome. */
     const val FETCH_WITHIN_M = 350
 
-    /** Mais perto que isto a curva já está acontecendo: não pede (a instrução muda logo depois). */
+    /** Mais perto que isto a curva já está acontecendo: a estimativa pelo GPS não serve (vai pelo nome). */
     const val MIN_FETCH_M = 12
+
+    /** Curva perto e o rumo ainda não veio (o GPS acabou de ligar): espera isto antes de ir pelo nome. */
+    const val HEADING_WAIT_MS = 5_000L
 
     /** Quanto para dentro da rua nova fica o ponto pedido ao Street View. */
     const val INTO_STREET_M = 35.0
@@ -154,29 +181,57 @@ object NextStreet {
     const val IN_STREET_M = 12.0
     const val IN_STREET_ANGLE = 50.0
 
-    /** Campo de visão: rua nova (mais fechado) e esquina de frente (mais aberto, pega os dois lados). */
-    const val FOV_STREET = 90
-    const val FOV_AHEAD = 110
-
     private const val EARTH_M = 6_371_000.0
 
     /** Mesma manobra = mesma rua e mesmo lado; a distância muda a cada leitura e não conta. */
     fun key(instruction: NavInstruction): String = NavInstructions.streetKey(instruction.street) + "|" + instruction.turn.name
 
-    /** Esta manobra pede foto agora? (rua nova perto, não é "siga em frente"). */
-    fun wantsPhoto(instruction: NavInstruction): Boolean {
+    /** Esta manobra ganha foto? Toda rua nova, a qualquer distância; "siga em frente" não. */
+    fun wantsPhoto(instruction: NavInstruction): Boolean = instruction.turn != TurnSide.STRAIGHT
+
+    /** A esquina dá para estimar pelo GPS: posição e rumo frescos e a curva perto ([FETCH_WITHIN_M]). */
+    fun precise(instruction: NavInstruction, hasFix: Boolean, hasHeading: Boolean): Boolean {
         val meters = instruction.meters ?: return false
-        if (instruction.turn == TurnSide.STRAIGHT) return false
-        return meters in MIN_FETCH_M..FETCH_WITHIN_M
+        return hasFix && hasHeading && meters in MIN_FETCH_M..FETCH_WITHIN_M
     }
 
     /**
-     * No **teste** ([NavTurns.testing]): a foto sai assim que a manobra é lida, sem precisar andar. Andando, com
-     * GPS e rumo frescos e perto da curva, vale a regra de verdade ([plan]); senão (parado, ou a curva ainda longe)
-     * a foto é da rua da instrução **pelo nome**, achada pelo Geocoder perto de onde o motorista está.
+     * Como buscar a foto da manobra agora. [hasPosition] = há onde procurar a rua (GPS fresco ou a última
+     * posição conhecida); [sinceSeenMs] = desde quando a manobra está na tela; [test] = teste dos Ajustes (foto
+     * na hora, também "em frente").
      */
-    fun testByName(instruction: NavInstruction, hasFix: Boolean, hasHeading: Boolean): Boolean =
-        !(hasFix && hasHeading && wantsPhoto(instruction))
+    fun fetchMode(
+        instruction: NavInstruction,
+        hasPosition: Boolean,
+        hasFix: Boolean,
+        hasHeading: Boolean,
+        sinceSeenMs: Long,
+        test: Boolean = false,
+    ): NextFetch {
+        if (!test && !wantsPhoto(instruction)) return NextFetch.NONE
+        if (precise(instruction, hasFix, hasHeading)) return NextFetch.PRECISE
+        if (!hasPosition) return NextFetch.WAIT
+        val near = instruction.meters?.let { it <= FETCH_WITHIN_M } ?: false
+        if (!test && near && hasFix && !hasHeading && sinceSeenMs < HEADING_WAIT_MS) return NextFetch.WAIT
+        return NextFetch.BY_NAME
+    }
+
+    /**
+     * Câmera da foto tirada em [pano] com o **enquadramento, a inclinação e o zoom do Card**: Rua = ao longo da
+     * rua nova ([cameraHeading]); Fachada e Mista = virada para o ponto da rua nova (como o Card vira para o
+     * endereço); inclinação só na Rua e na Mista; campo de visão pelo zoom.
+     */
+    fun camera(shot: StreetShot, pano: GeoPoint?, framing: StreetFraming, tiltDeg: Int, zoom: StreetZoom): NextCamera {
+        val heading = when (framing) {
+            StreetFraming.STREET -> cameraHeading(shot, pano)
+            StreetFraming.FACADE, StreetFraming.MIXED -> {
+                val target = if (shot.ahead) shot.turnPoint else shot.lookFrom
+                pano?.takeIf { StreetView.metersBetween(it, target) >= MIN_MOVE_M }?.let { StreetView.bearing(it, target) }
+                    ?: shot.heading
+            }
+        }
+        return NextCamera(normalize(heading), framing.tilt(tiltDeg), zoom.fov)
+    }
 
     /**
      * Rumo do carro: o do GPS andando; senão, o do deslocamento desde [previous] (a partir de [MIN_MOVE_M]);
