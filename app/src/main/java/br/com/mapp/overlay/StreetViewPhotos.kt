@@ -234,15 +234,28 @@ object StreetViewPhotos {
     suspend fun loadNextStreet(context: Context, shot: StreetShot): Result {
         val key = OverlayPrefs.streetViewKey(context)
             ?: return Result.Missing("Cole a chave do Google em Card", retry = true)
+        // A mesma câmera do Card (pedido do dono, 09/12/2026): enquadramento, inclinação e zoom dos ajustes.
+        val framing = OverlayPrefs.streetFraming(context)
         val tilt = StreetTilt.snap(OverlayPrefs.streetTilt(context))
-        val id = "next:${StreetView.cacheKey(shot.lookFrom)}:${shot.heading.roundToInt()}:${shot.ahead}:$tilt"
+        val zoom = OverlayPrefs.streetZoom(context)
+        val id = "next:${StreetView.cacheKey(shot.lookFrom)}:${shot.heading.roundToInt()}:${shot.ahead}" +
+            ":${framing.id}${framing.tilt(tilt)}:${zoom.id}"
         cache.get(id)?.let { return it }
-        val result = withContext(Dispatchers.IO) { fetchNextStreet(context.applicationContext, shot, key, tilt) }
+        val result = withContext(Dispatchers.IO) {
+            fetchNextStreet(context.applicationContext, shot, key, framing, tilt, zoom)
+        }
         if (!(result is Result.Missing && result.retry)) cache.put(id, result)
         return result
     }
 
-    private fun fetchNextStreet(context: Context, shot: StreetShot, key: String, tilt: Int): Result {
+    private fun fetchNextStreet(
+        context: Context,
+        shot: StreetShot,
+        key: String,
+        framing: StreetFraming,
+        tilt: Int,
+        zoom: StreetZoom,
+    ): Result {
         // 1) Metadados (grátis): foto dentro da rua nova; sem ela, a da esquina.
         var meta = metadata(shot.lookFrom, key, NEXT_RADIUS_M)
         if (meta is Meta.None && !shot.ahead) meta = metadata(shot.turnPoint, key, NEXT_CORNER_RADIUS_M)
@@ -253,8 +266,7 @@ object StreetViewPhotos {
         }
         val panoId = json.optString("pano_id").takeIf { it.isNotBlank() }
             ?: return Result.Missing("Foto indisponível", retry = true)
-        val heading = NextStreet.cameraHeading(shot, panoOf(json))
-        val fov = if (shot.ahead) NextStreet.FOV_AHEAD else NextStreet.FOV_STREET
+        val camera = NextStreet.camera(shot, panoOf(json), framing, tilt, zoom)
 
         // 2) A foto conta no limite do mês (o mesmo das fotos do Card).
         val month = StreetViewBudget.monthOf(System.currentTimeMillis())
@@ -264,7 +276,9 @@ object StreetViewPhotos {
             OverlayPrefs.setStreetViewBudget(context, budget.spend(month))
         }
         return try {
-            val (code, bytes) = get(StreetView.panoImageUrl(panoId, key, heading, tilt, fov, NEXT_WIDTH, NEXT_HEIGHT))
+            val (code, bytes) = get(
+                StreetView.panoImageUrl(panoId, key, camera.heading, camera.pitchDown, camera.fov, NEXT_WIDTH, NEXT_HEIGHT),
+            )
             if (code != 200) return Result.Missing("Sem foto da rua aqui")
             val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                 ?: return Result.Missing("Foto indisponível", retry = true)

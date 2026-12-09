@@ -9,6 +9,7 @@ import br.com.mapp.core.nav.NavApp
 import br.com.mapp.core.nav.NavInstruction
 import br.com.mapp.core.nav.NavReading
 import br.com.mapp.core.nav.NavTurns
+import br.com.mapp.core.nav.NextFetch
 import br.com.mapp.core.nav.NextStreet
 import br.com.mapp.core.route.RouteStop
 import br.com.mapp.core.route.StopKind
@@ -29,17 +30,19 @@ import kotlinx.coroutines.launch
  *
  * O leitor (Acessibilidade) lê a manobra da tela da navegação e publica em [NavTurns]; aqui entram o GPS (rumo
  * do carro, só enquanto há navegação na tela) e a regra de `core/nav/NextStreet`: a foto é pedida uma vez por
- * manobra, perto da curva ([NextStreet.FETCH_WITHIN_M]); a distância embaixo da foto acompanha o banner; a foto
- * some quando a manobra muda (virou) ou a navegação sai da frente. Rua sem Street View (comum nas de terra): a
+ * manobra, **assim que a navegação mostra a próxima rua, a qualquer distância** ([NextStreet.fetchMode], pedido
+ * do dono em 09/12/2026) — perto da curva e andando, pela esquina estimada; longe ou parado, a rua pelo nome —,
+ * com a mesma câmera do Card; a distância embaixo da foto acompanha o banner; a foto some quando a manobra muda
+ * (virou: a da próxima rua já é pedida) ou a navegação sai da frente. Rua sem Street View (comum nas de terra): a
  * vista de satélite da esquina no lugar — de cima também dá para ver se é terra. Uma linha 🛣️ no Registro por
  * manobra.
  *
  * Roda dentro do copiloto (`OverlayService`), na main thread.
  *
  * **Teste** ([test], Ajustes → *Testar com o Google Maps*, pedido do dono em 09/12/2026): a instância do
- * [NextStreetTester], sem copiloto nem jornada. A foto sai assim que a manobra é lida, sem precisar andar
- * ([NextStreet.testByName]): parado, é a da rua da instrução pelo nome, achada perto de [startPoint] (posição
- * de quando o botão foi tocado — com o MApp em segundo plano o GPS pode não chegar). Enquanto o teste roda, a
+ * [NextStreetTester], sem copiloto nem jornada. A foto sai na hora, sem esperar o rumo do GPS: parado, é a da
+ * rua da instrução pelo nome, achada perto de [startPoint] (posição de quando o botão foi tocado — com o MApp
+ * em segundo plano o GPS pode não chegar). Enquanto o teste roda, a
  * instância do copiloto fica quieta (uma foto só na tela).
  */
 class NextStreetPhoto(
@@ -57,6 +60,8 @@ class NextStreetPhoto(
     private var key: String? = null
     private var instruction: NavInstruction? = null
     private var tried = false
+    /** Quando a manobra atual apareceu na tela. */
+    private var keySeenAt = 0L
     /** Manobra cuja foto o motorista fechou segurando o quadro. */
     private var dismissedKey: String? = null
     /** Manobra com o quadro na tela (foto ou aviso). */
@@ -144,6 +149,7 @@ class NextStreetPhoto(
         val k = NextStreet.key(i)
         if (k != key) {
             key = k
+            keySeenAt = now
             tried = false
             job?.cancel()
             job = null
@@ -193,8 +199,8 @@ class NextStreetPhoto(
     }
 
     /**
-     * Pede a foto da manobra atual: uma vez, perto da curva, com posição e rumo frescos. No teste, assim que a
-     * manobra é lida ([NextStreet.testByName]).
+     * Pede a foto da manobra atual, uma vez, assim que ela aparece ([NextStreet.fetchMode]): perto da curva e
+     * andando, pela esquina estimada; senão, a rua pelo nome perto da esquina estimada (ou de onde está).
      */
     private fun maybeFetch(now: Long) {
         val i = instruction ?: return
@@ -202,17 +208,38 @@ class NextStreetPhoto(
         if (tried || k == dismissedKey) return
         val f = fix?.takeIf { now - it.at <= NextStreet.FIX_MAX_AGE_MS }
         val h = heading?.takeIf { now - headingAt <= HEADING_MAX_AGE_MS }
-        if (test && NextStreet.testByName(i, f != null, h != null)) {
-            tried = true
-            val here = f?.point ?: startPoint ?: location.lastKnown
-            job = scope.launch { fetchByName(i, k, here) }
-            return
+        val since = now - keySeenAt
+        // Sem GPS fresco: a última posição conhecida (no teste, a de quando o botão foi tocado) depois de uma
+        // espera curta — o GPS acabou de ligar e costuma chegar em 2 s.
+        val fallback = (if (test) startPoint ?: location.lastKnown else location.lastKnown)
+            ?.takeIf { test || since >= NextStreet.HEADING_WAIT_MS }
+        val mode = NextStreet.fetchMode(
+            i,
+            hasPosition = f != null || fallback != null,
+            hasFix = f != null,
+            hasHeading = h != null,
+            sinceSeenMs = since,
+            test = test,
+        )
+        when (mode) {
+            NextFetch.NONE, NextFetch.WAIT -> return
+            NextFetch.PRECISE -> {
+                tried = true
+                val meters = i.meters ?: return
+                job = scope.launch { fetchPlanned(i, k, f ?: return@launch, h ?: return@launch, meters) }
+            }
+            NextFetch.BY_NAME -> {
+                tried = true
+                // Procura a rua perto da esquina estimada (posição + distância no rumo do carro), senão de onde está.
+                val meters = i.meters
+                val here = if (f != null && h != null && meters != null) {
+                    NextStreet.destination(f.point, h, meters.toDouble())
+                } else {
+                    f?.point ?: fallback
+                }
+                job = scope.launch { fetchByName(i, k, here) }
+            }
         }
-        if (!NextStreet.wantsPhoto(i)) return
-        if (f == null || h == null) return
-        val meters = i.meters ?: return
-        tried = true
-        job = scope.launch { fetchPlanned(i, k, f, h, meters) }
     }
 
     /** A regra de verdade: esquina estimada pelo GPS + rumo do carro ([NextStreet.plan]). */
@@ -228,7 +255,7 @@ class NextStreetPhoto(
         show(i, k, result, shot.turnPoint, if (shot.ahead) " · esquina de frente" else "")
     }
 
-    /** Teste parado: a rua da instrução pelo nome, perto de [here], com a foto da rua do jeito do Card. */
+    /** A rua da instrução pelo nome, perto de [here], com a foto da rua do jeito do Card. */
     private suspend fun fetchByName(i: NavInstruction, k: String, here: GeoPoint?) {
         if (here == null) {
             note(i, k, "Sem localização para achar a rua")
@@ -241,7 +268,7 @@ class NextStreetPhoto(
             return
         }
         val result = StreetViewPhotos.load(ctx, point)
-        show(i, k, result, point, " · teste parado, rua pelo nome")
+        show(i, k, result, point, " · rua pelo nome")
     }
 
     /** Aviso no quadro no lugar da foto (some em [NextStreet.MESSAGE_MS]). */

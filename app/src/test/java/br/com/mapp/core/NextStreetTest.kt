@@ -7,6 +7,9 @@ import br.com.mapp.core.nav.NavInstruction
 import br.com.mapp.core.nav.NavInstructions
 import br.com.mapp.core.nav.NavText
 import br.com.mapp.core.nav.NavTurns
+import br.com.mapp.core.nav.NextFetch
+import br.com.mapp.core.geo.StreetFraming
+import br.com.mapp.core.geo.StreetZoom
 import br.com.mapp.core.nav.NextStreetSize
 import br.com.mapp.core.nav.NextStreet
 import br.com.mapp.core.nav.TurnSide
@@ -155,11 +158,12 @@ class NextStreetTest {
 
     @Test
     fun whenToAskForThePhoto() {
-        assertFalse(NextStreet.wantsPhoto(NavInstruction("R. Leme", 450, TurnSide.RIGHT)))
-        assertTrue(NextStreet.wantsPhoto(NavInstruction("R. Leme", 300, TurnSide.RIGHT)))
+        // Qualquer distância (pedido do dono, 09/12/2026): a foto sai assim que a próxima rua aparece.
+        assertTrue(NextStreet.wantsPhoto(NavInstruction("R. Leme", 2_400, TurnSide.RIGHT)))
         assertTrue(NextStreet.wantsPhoto(NavInstruction("R. Leme", 300, TurnSide.UNKNOWN)))
-        assertFalse(NextStreet.wantsPhoto(NavInstruction("R. Leme", 5, TurnSide.RIGHT)))
-        assertFalse(NextStreet.wantsPhoto(NavInstruction("R. Leme", null, TurnSide.RIGHT)))
+        assertTrue(NextStreet.wantsPhoto(NavInstruction("R. Leme", 5, TurnSide.RIGHT)))
+        assertTrue(NextStreet.wantsPhoto(NavInstruction("R. Leme", null, TurnSide.RIGHT)))
+        assertFalse(NextStreet.wantsPhoto(NavInstruction("R. Leme", 300, TurnSide.STRAIGHT)))
     }
 
     @Test
@@ -221,15 +225,44 @@ class NextStreetTest {
     // ------------------------------------------------------------------ teste (Ajustes → Testar com o Google Maps)
 
     @Test
-    fun testShowsThePhotoWithoutMoving() {
+    fun photoComesAsSoonAsTheNextStreetAppears() {
+        val far = NavInstruction("Av. Protásio Alves", 1_800, TurnSide.RIGHT)
         val near = NavInstruction("R. Leme", 300, TurnSide.RIGHT)
-        // Parado (sem rumo) ou sem GPS: rua pelo nome, mesmo longe da curva ou sem distância.
-        assertTrue(NextStreet.testByName(near, hasFix = true, hasHeading = false))
-        assertTrue(NextStreet.testByName(near, hasFix = false, hasHeading = false))
-        assertTrue(NextStreet.testByName(NavInstruction("R. Leme", 1_200, TurnSide.RIGHT), hasFix = true, hasHeading = true))
-        assertTrue(NextStreet.testByName(NavInstruction("R. Leme", null, TurnSide.UNKNOWN), hasFix = true, hasHeading = true))
-        // Andando e perto da curva: a regra de verdade.
-        assertFalse(NextStreet.testByName(near, hasFix = true, hasHeading = true))
+        // Longe da curva: pelo nome, na hora (antes esperava chegar a 350 m).
+        assertEquals(NextFetch.BY_NAME, NextStreet.fetchMode(far, hasPosition = true, hasFix = true, hasHeading = true, sinceSeenMs = 0))
+        // Perto e andando: esquina estimada pelo GPS.
+        assertEquals(NextFetch.PRECISE, NextStreet.fetchMode(near, hasPosition = true, hasFix = true, hasHeading = true, sinceSeenMs = 0))
+        // Perto, GPS acabou de ligar e o rumo não veio: espera um pouco; depois vai pelo nome.
+        assertEquals(NextFetch.WAIT, NextStreet.fetchMode(near, hasPosition = true, hasFix = true, hasHeading = false, sinceSeenMs = 1_000))
+        assertEquals(
+            NextFetch.BY_NAME,
+            NextStreet.fetchMode(near, hasPosition = true, hasFix = true, hasHeading = false, sinceSeenMs = NextStreet.HEADING_WAIT_MS),
+        )
+        // Sem posição nenhuma: espera.
+        assertEquals(NextFetch.WAIT, NextStreet.fetchMode(far, hasPosition = false, hasFix = false, hasHeading = false, sinceSeenMs = 60_000))
+        // "Siga em frente" não tem foto; no teste dos Ajustes tem, e sem esperar.
+        val straight = NavInstruction("Av. Ipiranga", 300, TurnSide.STRAIGHT)
+        assertEquals(NextFetch.NONE, NextStreet.fetchMode(straight, hasPosition = true, hasFix = true, hasHeading = true, sinceSeenMs = 0))
+        assertEquals(NextFetch.BY_NAME, NextStreet.fetchMode(near, hasPosition = true, hasFix = true, hasHeading = false, sinceSeenMs = 0, test = true))
+    }
+
+    @Test
+    fun cameraIsTheCardOne() {
+        val shot = NextStreet.plan(here, 0.0, NavInstruction("R. Leme", 100, TurnSide.RIGHT))!!
+        // Foto de dentro da rua nova, a ~30 m da esquina.
+        val inside = NextStreet.destination(shot.turnPoint, 90.0, 30.0)
+        val street = NextStreet.camera(shot, inside, StreetFraming.STREET, 20, StreetZoom.X1)
+        assertEquals(90.0, street.heading, 0.5)
+        assertEquals(20, street.pitchDown)
+        assertEquals(StreetZoom.X1.fov, street.fov)
+        // Fachada: virada para o ponto pedido, reta, com o zoom do Card.
+        val before = NextStreet.destination(shot.turnPoint, 180.0, 25.0)
+        val facade = NextStreet.camera(shot, before, StreetFraming.FACADE, 20, StreetZoom.X2)
+        assertEquals(StreetView.bearing(before, shot.lookFrom), facade.heading, 0.5)
+        assertEquals(0, facade.pitchDown)
+        assertEquals(StreetZoom.X2.fov, facade.fov)
+        // Mista: o mesmo rumo, com a inclinação.
+        assertEquals(25, NextStreet.camera(shot, before, StreetFraming.MIXED, 25, StreetZoom.X1).pitchDown)
     }
 
     @Test
