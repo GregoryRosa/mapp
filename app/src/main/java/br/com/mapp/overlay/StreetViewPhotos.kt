@@ -9,6 +9,7 @@ import br.com.mapp.core.geo.PhotoView
 import br.com.mapp.core.geo.SatelliteShot
 import br.com.mapp.core.geo.SatelliteView
 import br.com.mapp.core.geo.SatelliteZoom
+import br.com.mapp.core.geo.PhotoKind
 import br.com.mapp.core.geo.StreetFraming
 import br.com.mapp.core.geo.StreetView
 import br.com.mapp.core.geo.StreetViewBudget
@@ -153,9 +154,13 @@ object StreetViewPhotos {
                 200 -> {
                     val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                         ?: return Result.Missing("Satélite indisponível", retry = true)
-                    synchronized(budgetLock) {
-                        OverlayPrefs.setSatelliteBudget(context, OverlayPrefs.satelliteBudget(context).spend(month))
+                    val (before, after) = synchronized(budgetLock) {
+                        val was = OverlayPrefs.satelliteBudget(context)
+                        val now = was.spend(month)
+                        OverlayPrefs.setSatelliteBudget(context, now)
+                        was to now
                     }
+                    PhotoAlert.spent(context, PhotoKind.SATELLITE, month, before, after)
                     Result.Photo(bitmap, credit = "", satellite = true)
                 }
                 // Chave sem a Maps Static API ativada (ou restrita a outras APIs).
@@ -209,11 +214,15 @@ object StreetViewPhotos {
 
         // 2) A foto conta no limite do mês (o MApp para antes das 10.000 grátis do Google).
         val month = StreetViewBudget.monthOf(System.currentTimeMillis())
-        synchronized(budgetLock) {
+        val (before, after) = synchronized(budgetLock) {
             val budget = OverlayPrefs.streetViewBudget(context)
             if (!budget.canSpend(month)) return Result.Missing("Limite de fotos do mês", retry = true)
-            OverlayPrefs.setStreetViewBudget(context, budget.spend(month))
+            val now = budget.spend(month)
+            OverlayPrefs.setStreetViewBudget(context, now)
+            budget to now
         }
+        // A cada 1.000 fotos do mês, o aviso que só fecha no botão (pedido do dono, 09/12/2026).
+        PhotoAlert.spent(context, PhotoKind.STREET, month, before, after)
         return try {
             val (code, bytes) = get(StreetView.imageUrl(point, key, zoom, framing, tilt, panoOf(meta)))
             if (code != 200) return Result.Missing("Sem foto da rua aqui")
@@ -270,11 +279,15 @@ object StreetViewPhotos {
 
         // 2) A foto conta no limite do mês (o mesmo das fotos do Card).
         val month = StreetViewBudget.monthOf(System.currentTimeMillis())
-        synchronized(budgetLock) {
+        val (before, after) = synchronized(budgetLock) {
             val budget = OverlayPrefs.streetViewBudget(context)
             if (!budget.canSpend(month)) return Result.Missing("Limite de fotos do mês", retry = true)
-            OverlayPrefs.setStreetViewBudget(context, budget.spend(month))
+            val now = budget.spend(month)
+            OverlayPrefs.setStreetViewBudget(context, now)
+            budget to now
         }
+        // A cada 1.000 fotos do mês, o aviso que só fecha no botão (pedido do dono, 09/12/2026).
+        PhotoAlert.spent(context, PhotoKind.STREET, month, before, after)
         return try {
             val (code, bytes) = get(
                 StreetView.panoImageUrl(panoId, key, camera.heading, camera.pitchDown, camera.fov, NEXT_WIDTH, NEXT_HEIGHT),
