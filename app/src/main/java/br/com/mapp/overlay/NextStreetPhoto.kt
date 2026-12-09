@@ -1,12 +1,16 @@
 package br.com.mapp.overlay
 
 import android.content.Context
+import br.com.mapp.core.geo.PhotoView
+import br.com.mapp.core.geo.SatelliteShot
 import br.com.mapp.core.nav.MoveFix
 import br.com.mapp.core.nav.NavApp
 import br.com.mapp.core.nav.NavInstruction
 import br.com.mapp.core.nav.NavReading
 import br.com.mapp.core.nav.NavTurns
 import br.com.mapp.core.nav.NextStreet
+import br.com.mapp.core.route.RouteStop
+import br.com.mapp.core.route.StopKind
 import br.com.mapp.maps.GeocodingRepository
 import br.com.mapp.maps.LocationProvider
 import kotlinx.coroutines.CoroutineScope
@@ -25,7 +29,9 @@ import kotlinx.coroutines.launch
  * O leitor (Acessibilidade) lê a manobra da tela da navegação e publica em [NavTurns]; aqui entram o GPS (rumo
  * do carro, só enquanto há navegação na tela) e a regra de `core/nav/NextStreet`: a foto é pedida uma vez por
  * manobra, perto da curva ([NextStreet.FETCH_WITHIN_M]); a distância embaixo da foto acompanha o banner; a foto
- * some quando a manobra muda (virou) ou a navegação sai da frente. Uma linha 🛣️ no Registro por manobra.
+ * some quando a manobra muda (virou) ou a navegação sai da frente. Rua sem Street View (comum nas de terra): a
+ * vista de satélite da esquina no lugar — de cima também dá para ver se é terra. Uma linha 🛣️ no Registro por
+ * manobra.
  *
  * Roda dentro do copiloto (`OverlayService`), na main thread.
  */
@@ -127,7 +133,7 @@ class NextStreetPhoto(
         if (shownKey == k && messageUntil == 0L) view?.update(i.label)
         val photo = lastPhoto
         if (shownKey == null && k != dismissedKey && lastPhotoKey == k && photo != null) {
-            ensureView()?.showPhoto(photo.bitmap, i.label, photo.credit)
+            ensureView()?.showPhoto(photo.bitmap, i.label, photo.credit, photo.satellite)
             shownKey = k
         }
         maybeFetch(now)
@@ -169,7 +175,7 @@ class NextStreetPhoto(
             val label = instruction?.label ?: i.label
             when (result) {
                 is StreetViewPhotos.Result.Photo -> {
-                    ensureView()?.showPhoto(result.bitmap, label, result.credit) ?: return@launch
+                    ensureView()?.showPhoto(result.bitmap, label, result.credit, result.satellite) ?: return@launch
                     shownKey = k
                     messageUntil = 0L
                     lastPhoto = result
@@ -177,10 +183,32 @@ class NextStreetPhoto(
                     TripLog.add(ctx, "📷 Próxima rua ${i.street}: foto (${result.credit})${if (shot.ahead) " · esquina de frente" else ""}")
                 }
                 is StreetViewPhotos.Result.Missing -> {
-                    ensureView()?.showMessage(label, result.message) ?: return@launch
-                    shownKey = k
-                    messageUntil = System.currentTimeMillis() + NextStreet.MESSAGE_MS
-                    TripLog.add(ctx, "📷 Próxima rua ${i.street}: ${result.message.lowercase()}")
+                    // Sem Street View aqui (rua de terra, em geral): o satélite da esquina mostra a rua de cima.
+                    val satellite = if (!result.retry) {
+                        StreetViewPhotos.load(
+                            ctx,
+                            RouteStop("", StopKind.DROPOFF, i.street, shot.turnPoint),
+                            PhotoView.SATELLITE,
+                            SatelliteShot.forAspect(4.0 / 3.0),
+                        ) as? StreetViewPhotos.Result.Photo
+                    } else {
+                        null
+                    }
+                    if (key != k) return@launch
+                    if (satellite != null) {
+                        val photo = satellite.copy(credit = SATELLITE_CREDIT)
+                        ensureView()?.showPhoto(photo.bitmap, instruction?.label ?: label, photo.credit, whole = true) ?: return@launch
+                        shownKey = k
+                        messageUntil = 0L
+                        lastPhoto = photo
+                        lastPhotoKey = k
+                        TripLog.add(ctx, "📷 Próxima rua ${i.street}: sem foto da rua, satélite no lugar")
+                    } else {
+                        ensureView()?.showMessage(label, result.message) ?: return@launch
+                        shownKey = k
+                        messageUntil = System.currentTimeMillis() + NextStreet.MESSAGE_MS
+                        TripLog.add(ctx, "📷 Próxima rua ${i.street}: ${result.message.lowercase()}")
+                    }
                 }
             }
         }
@@ -242,5 +270,6 @@ class NextStreetPhoto(
         /** Referência do rumo pelo deslocamento: renovada se ficar velha (parado no semáforo). */
         const val ANCHOR_MAX_AGE_MS = 20_000L
         const val MISS_SAMPLE_CHARS = 300
+        const val SATELLITE_CREDIT = "Sem foto da rua aqui · vista de satélite"
     }
 }
