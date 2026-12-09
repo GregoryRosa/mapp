@@ -6,6 +6,7 @@ import br.com.mapp.core.nav.MoveFix
 import br.com.mapp.core.nav.NavInstruction
 import br.com.mapp.core.nav.NavInstructions
 import br.com.mapp.core.nav.NavText
+import br.com.mapp.core.nav.NavTurns
 import br.com.mapp.core.nav.NextStreet
 import br.com.mapp.core.nav.TurnSide
 import org.junit.Assert.assertEquals
@@ -214,5 +215,47 @@ class NextStreetTest {
         val moving = MoveFix(here, bearing = 95.0, speed = 8.0, at = 2_000)
         assertEquals(95.0, NextStreet.heading(null, moving)!!, 0.01)
         assertEquals(10.0, NextStreet.angleDiff(355.0, 5.0), 0.001)
+    }
+
+    // ------------------------------------------------------------------ teste (Ajustes → Testar com o Google Maps)
+
+    @Test
+    fun testShowsThePhotoWithoutMoving() {
+        val near = NavInstruction("R. Leme", 300, TurnSide.RIGHT)
+        // Parado (sem rumo) ou sem GPS: rua pelo nome, mesmo longe da curva ou sem distância.
+        assertTrue(NextStreet.testByName(near, hasFix = true, hasHeading = false))
+        assertTrue(NextStreet.testByName(near, hasFix = false, hasHeading = false))
+        assertTrue(NextStreet.testByName(NavInstruction("R. Leme", 1_200, TurnSide.RIGHT), hasFix = true, hasHeading = true))
+        assertTrue(NextStreet.testByName(NavInstruction("R. Leme", null, TurnSide.UNKNOWN), hasFix = true, hasHeading = true))
+        // Andando e perto da curva: a regra de verdade.
+        assertFalse(NextStreet.testByName(near, hasFix = true, hasHeading = true))
+    }
+
+    @Test
+    fun testReadsWithoutCopilot() {
+        val saved = NavTurns.wanted to NavTurns.testUntil
+        try {
+            NavTurns.wanted = false
+            NavTurns.testUntil = 0L
+            assertFalse(NavTurns.reads(1_000L, copilotOn = true))
+            NavTurns.wanted = true
+            assertTrue(NavTurns.reads(1_000L, copilotOn = true))
+            assertFalse(NavTurns.reads(1_000L, copilotOn = false))
+            NavTurns.wanted = false
+            NavTurns.testUntil = 1_000L + NavTurns.TEST_MS
+            assertTrue(NavTurns.reads(1_000L, copilotOn = false))
+            assertFalse(NavTurns.reads(1_000L + NavTurns.TEST_MS, copilotOn = false))
+        } finally {
+            NavTurns.wanted = saved.first
+            NavTurns.testUntil = saved.second
+        }
+    }
+
+    @Test
+    fun testTimeLeft() {
+        assertEquals("5:00", NavTurns.testLeft(0L, NavTurns.TEST_MS))
+        assertEquals("0:05", NavTurns.testLeft(0L, 4_200L))
+        assertNull(NavTurns.testLeft(10_000L, 10_000L))
+        assertNull(NavTurns.testLeft(10_000L, 0L))
     }
 }

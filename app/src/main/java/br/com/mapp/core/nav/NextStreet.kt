@@ -45,6 +45,30 @@ object NavTurns {
     @Volatile
     var wanted: Boolean = false
 
+    /**
+     * **Teste** (Ajustes → Foto da próxima rua → *Testar com o Google Maps*, pedido do dono em 09/12/2026): até
+     * esta hora o leitor lê a navegação mesmo com o copiloto parado e sem jornada, e a foto sai sem precisar andar
+     * ([NextStreet.testByName]). 0 = sem teste.
+     */
+    @Volatile
+    var testUntil: Long = 0L
+
+    /** Duração do teste. */
+    const val TEST_MS = 5 * 60_000L
+
+    fun testing(now: Long): Boolean = now < testUntil
+
+    /** O leitor olha a navegação agora? Teste ligado, ou a opção ligada ([wanted]) com o copiloto ligado. */
+    fun reads(now: Long, copilotOn: Boolean): Boolean = testing(now) || (wanted && copilotOn)
+
+    /** Tempo que falta do teste: "4:05" (null = sem teste). */
+    fun testLeft(now: Long, until: Long = testUntil): String? {
+        val left = until - now
+        if (left <= 0L) return null
+        val seconds = (left + 999) / 1000
+        return "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
+    }
+
     private val _reading = MutableStateFlow<NavReading?>(null)
     val reading: StateFlow<NavReading?> = _reading.asStateFlow()
 
@@ -135,6 +159,14 @@ object NextStreet {
         if (instruction.turn == TurnSide.STRAIGHT) return false
         return meters in MIN_FETCH_M..FETCH_WITHIN_M
     }
+
+    /**
+     * No **teste** ([NavTurns.testing]): a foto sai assim que a manobra é lida, sem precisar andar. Andando, com
+     * GPS e rumo frescos e perto da curva, vale a regra de verdade ([plan]); senão (parado, ou a curva ainda longe)
+     * a foto é da rua da instrução **pelo nome**, achada pelo Geocoder perto de onde o motorista está.
+     */
+    fun testByName(instruction: NavInstruction, hasFix: Boolean, hasHeading: Boolean): Boolean =
+        !(hasFix && hasHeading && wantsPhoto(instruction))
 
     /**
      * Rumo do carro: o do GPS andando; senão, o do deslocamento desde [previous] (a partir de [MIN_MOVE_M]);

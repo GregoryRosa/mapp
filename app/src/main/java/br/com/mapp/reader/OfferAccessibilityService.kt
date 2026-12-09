@@ -591,13 +591,14 @@ class OfferAccessibilityService : AccessibilityService() {
     // ------------------------------------------------------------------ navegação (foto da próxima rua)
 
     /**
-     * Um passo da leitura da navegação: com a opção ligada, o copiloto ligado e a tela acesa, acha o Waze ou o
-     * Google Maps na frente, lê o texto da janela dele (no [worker]) e, sem a manobra no texto, a imagem do
-     * banner. Devolve em quanto tempo rodar de novo.
+     * Um passo da leitura da navegação: com a opção ligada e o copiloto ligado (ou o teste dos Ajustes) e a tela
+     * acesa, acha o Waze ou o Google Maps na frente, lê o texto da janela dele (no [worker]) e, sem a manobra no
+     * texto, a imagem do banner. Devolve em quanto tempo rodar de novo.
      */
     private fun navStep(): Long {
         val now = SystemClock.elapsedRealtime()
-        if (!NavTurns.wanted || !OfferBus.hasListeners || !isScreenOn()) {
+        // Teste da foto da próxima rua (Ajustes): lê mesmo com o copiloto parado.
+        if (!NavTurns.reads(System.currentTimeMillis(), OfferBus.hasListeners) || !isScreenOn()) {
             navGone()
             return NAV_IDLE_MS
         }
