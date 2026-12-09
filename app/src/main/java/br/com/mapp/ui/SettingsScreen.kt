@@ -115,7 +115,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                 ZoneAskRow()
             }
 
-            NextStreetCard()
+            NextStreetCard(refresh)
 
             PermissionsCard(p, problem, onAsk = { runtimePerms.launch(runtimeList()) }, onChanged = { refresh++ })
 
@@ -403,10 +403,11 @@ private fun ZoneAskRow() {
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun NextStreetCard() {
+private fun NextStreetCard(refresh: Int) {
     val ctx = LocalContext.current
     var on by remember { mutableStateOf(OverlayPrefs.isNextStreetOn(ctx)) }
-    var size by remember { mutableStateOf(OverlayPrefs.nextStreetSize(ctx)) }
+    // Relido ao voltar para os Ajustes: tocar na foto também troca o tamanho.
+    var size by remember(refresh) { mutableStateOf(OverlayPrefs.nextStreetSize(ctx)) }
     val hasKey = remember { OverlayPrefs.streetViewKey(ctx) != null }
     val reading by NavTurns.reading.collectAsState()
     val testUntil by NextStreetTester.until.collectAsState()
@@ -417,7 +418,8 @@ private fun NextStreetCard() {
                 Text(
                     "Com o Waze ou o Google Maps navegando, o MApp lê a próxima rua da instrução (\"vire na R. Leme\") " +
                         "e mostra a foto dela no canto de cima, à direita, perto da curva — para ver antes se é asfalto " +
-                        "ou terra. Toque na foto para ampliar, arraste para mudar de lugar, segure para fechar.",
+                        "ou terra. Toque na foto para trocar o tamanho (Pequena → Média → Grande), arraste para mudar de lugar, " +
+                        "segure para fechar.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MappColors.TextDim,
                 )

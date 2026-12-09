@@ -28,8 +28,10 @@ import kotlin.math.hypot
  * banner do Waze/Google Maps —, pequeno para não tapar a navegação. Embaixo da foto, a manobra ("↱ R. Leme ·
  * 450 m") e o crédito do Google.
  *
- * Toques (só no quadro; o resto da tela continua da navegação): **tocar** amplia/reduz, **arrastar** muda de
- * lugar (fica salvo), **segurar** fecha até a próxima manobra.
+ * Toques (só no quadro; o resto da tela continua da navegação): **tocar** troca o tamanho — Pequena → Média →
+ * Grande → Pequena, salvo como o tamanho dos Ajustes (correção de 09/12/2026: antes o toque só alternava entre o
+ * tamanho dos Ajustes e quase a tela toda) —, **arrastar** muda de lugar (fica salvo), **segurar** fecha até a
+ * próxima manobra. O tamanho é relido a cada leitura: mudar nos Ajustes vale na hora.
  */
 class NextStreetView(
     private val host: OverlayHost,
@@ -42,7 +44,8 @@ class NextStreetView(
     private val handler = Handler(Looper.getMainLooper())
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var attached = false
-    private var enlarged = false
+    /** Tamanho aplicado agora (null = ainda não aplicado). */
+    private var size: NextStreetSize? = null
 
     val isShown: Boolean get() = attached
 
@@ -150,14 +153,14 @@ class NextStreetView(
         attach()
     }
 
-    /** Distância nova da mesma manobra. */
+    /** Distância nova da mesma manobra (e o tamanho, se mudou nos Ajustes). */
     fun update(text: String) {
         if (label.text?.toString() != text) label.text = text
+        if (attached && applySize()) keepOnScreen()
     }
 
     fun hide() {
         handler.removeCallbacks(longPress)
-        enlarged = false
         if (!attached) return
         try {
             windowManager.removeViewImmediate(box)
@@ -176,12 +179,13 @@ class NextStreetView(
     private fun attach() {
         applySize()
         if (attached) {
-            updateLayout()
+            keepOnScreen()
             return
         }
         val saved = OverlayPrefs.nextStreetPosition(context)
         params.x = saved?.first ?: dp(MARGIN_DP)
         params.y = saved?.second ?: (screenHeight() * DEFAULT_TOP_FRACTION).toInt()
+        clampPosition()
         try {
             windowManager.addView(box, params)
             attached = true
@@ -190,14 +194,33 @@ class NextStreetView(
         }
     }
 
-    /** Largura pela opção Pequena/Média/Grande (ou ampliada); foto em 4:3. */
-    private fun applySize() {
-        val fraction = if (enlarged) NextStreetSize.ENLARGED_FRACTION else OverlayPrefs.nextStreetSize(context).widthFraction
-        val width = (screenWidth() * fraction).toInt().coerceAtLeast(dp(MIN_WIDTH_DP))
+    /**
+     * Largura pelo tamanho salvo (Pequena/Média/Grande, Ajustes ou toque); foto em 4:3. true = mudou (o quadro
+     * precisa ser refeito na tela).
+     */
+    private fun applySize(): Boolean {
+        val wanted = OverlayPrefs.nextStreetSize(context)
+        if (wanted == size) return false
+        size = wanted
+        val width = (screenWidth() * wanted.widthFraction).toInt().coerceAtLeast(dp(MIN_WIDTH_DP))
         picture.layoutParams = LinearLayout.LayoutParams(width, width * 3 / 4)
         label.maxWidth = width
         credit.maxWidth = width
-        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (enlarged) 15f else 12f)
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (wanted == NextStreetSize.LARGE) 14f else 12f)
+        return true
+    }
+
+    /** Depois de crescer, o quadro não pode passar da borda de baixo nem da esquerda. */
+    private fun keepOnScreen() {
+        clampPosition()
+        updateLayout()
+    }
+
+    private fun clampPosition() {
+        val width = (screenWidth() * (size ?: NextStreetSize.DEFAULT).widthFraction).toInt()
+        val height = width * 3 / 4 + dp(CAPTION_DP)
+        params.y = params.y.coerceIn(0, (screenHeight() - height).coerceAtLeast(0))
+        params.x = params.x.coerceIn(0, (screenWidth() - width).coerceAtLeast(0))
     }
 
     private fun onTouch(e: MotionEvent): Boolean {
@@ -231,9 +254,11 @@ class NextStreetView(
                     longFired -> Unit
                     dragging -> onMoved(params.x, params.y)
                     else -> {
-                        enlarged = !enlarged
+                        // Próximo tamanho, salvo: vale também para as próximas fotos e aparece nos Ajustes.
+                        val next = (size ?: OverlayPrefs.nextStreetSize(context)).next()
+                        OverlayPrefs.setNextStreetSize(context, next)
                         applySize()
-                        updateLayout()
+                        keepOnScreen()
                     }
                 }
             }
@@ -264,6 +289,9 @@ class NextStreetView(
         const val DEFAULT_TOP_FRACTION = 0.24
         const val MARGIN_DP = 8
         const val MIN_WIDTH_DP = 110
+
+        /** Altura da manobra + crédito embaixo da foto (para não passar da borda de baixo). */
+        const val CAPTION_DP = 40
         const val LONG_PRESS_MS = 650L
         val WHITE = 0xFFFFFFFF.toInt()
         val DIM = 0xFFB0BEC5.toInt()

@@ -7,6 +7,7 @@ import br.com.mapp.core.nav.NavInstruction
 import br.com.mapp.core.nav.NavInstructions
 import br.com.mapp.core.nav.NavText
 import br.com.mapp.core.nav.NavTurns
+import br.com.mapp.core.nav.NextStreetSize
 import br.com.mapp.core.nav.NextStreet
 import br.com.mapp.core.nav.TurnSide
 import org.junit.Assert.assertEquals
@@ -257,5 +258,16 @@ class NextStreetTest {
         assertEquals("0:05", NavTurns.testLeft(0L, 4_200L))
         assertNull(NavTurns.testLeft(10_000L, 10_000L))
         assertNull(NavTurns.testLeft(10_000L, 0L))
+    }
+
+    @Test
+    fun tapCyclesTheThreeSizes() {
+        assertEquals(NextStreetSize.MEDIUM, NextStreetSize.SMALL.next())
+        assertEquals(NextStreetSize.LARGE, NextStreetSize.MEDIUM.next())
+        assertEquals(NextStreetSize.SMALL, NextStreetSize.LARGE.next())
+        assertEquals(NextStreetSize.MEDIUM, NextStreetSize.fromId(null))
+        assertEquals(NextStreetSize.LARGE, NextStreetSize.fromId("g"))
+        // Bem diferentes entre si: cada passo cresce pelo menos 1/3.
+        NextStreetSize.entries.zipWithNext().forEach { (a, b) -> assertTrue(b.widthFraction >= a.widthFraction * 1.33) }
     }
 }
