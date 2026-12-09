@@ -124,8 +124,12 @@ class NextStreetView(
         box.setOnTouchListener { _, e -> onTouch(e) }
     }
 
-    /** Foto da rua + manobra embaixo. */
-    fun showPhoto(bitmap: Bitmap, text: String, creditText: String) {
+    /**
+     * Foto da rua + manobra embaixo. [whole] = imagem inteira, sem recorte (satélite: o logo e os créditos do
+     * Google estão dentro dela).
+     */
+    fun showPhoto(bitmap: Bitmap, text: String, creditText: String, whole: Boolean = false) {
+        image.scaleType = if (whole) ImageView.ScaleType.FIT_CENTER else ImageView.ScaleType.CENTER_CROP
         image.setImageBitmap(bitmap)
         image.visibility = View.VISIBLE
         message.visibility = View.GONE
