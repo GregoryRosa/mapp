@@ -55,6 +55,9 @@ import br.com.mapp.core.copilot.OnlineState
 import br.com.mapp.core.nav.NavApp
 import br.com.mapp.core.nav.NavHold
 import br.com.mapp.core.nav.NavLinkState
+import br.com.mapp.core.nav.NavReading
+import br.com.mapp.core.nav.NavTurns
+import br.com.mapp.core.nav.NextStreetSize
 import br.com.mapp.core.shift.OfflinePause
 import br.com.mapp.core.heat.ZoneAsk
 import br.com.mapp.core.status.PhoneSetup
@@ -106,6 +109,8 @@ fun SettingsScreen(onBack: () -> Unit) {
                 Spacer(Modifier.height(14.dp))
                 ZoneAskRow()
             }
+
+            NextStreetCard()
 
             PermissionsCard(p, problem, onAsk = { runtimePerms.launch(runtimeList()) }, onChanged = { refresh++ })
 
@@ -382,6 +387,90 @@ private fun ZoneAskRow() {
             },
         )
     }
+}
+
+/**
+ * **Foto da próxima rua** (pedido do dono, 09/12/2026; `overlay/NextStreetPhoto`, regras em `core/nav/NextStreet`):
+ * liga/desliga, tamanho do quadro, voltar para o canto e a última leitura da navegação (para conferir se o MApp
+ * está lendo o Waze/Google Maps).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun NextStreetCard() {
+    val ctx = LocalContext.current
+    var on by remember { mutableStateOf(OverlayPrefs.isNextStreetOn(ctx)) }
+    var size by remember { mutableStateOf(OverlayPrefs.nextStreetSize(ctx)) }
+    val hasKey = remember { OverlayPrefs.streetViewKey(ctx) != null }
+    val reading by NavTurns.reading.collectAsState()
+    GlassCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Foto da próxima rua", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Com o Waze ou o Google Maps navegando, o MApp lê a próxima rua da instrução (\"vire na R. Leme\") " +
+                        "e mostra a foto dela no canto de cima, à direita, perto da curva — para ver antes se é asfalto " +
+                        "ou terra. Toque na foto para ampliar, arraste para mudar de lugar, segure para fechar.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MappColors.TextDim,
+                )
+            }
+            Switch(
+                checked = on,
+                onCheckedChange = {
+                    on = it
+                    OverlayPrefs.setNextStreetOn(ctx, it)
+                },
+            )
+        }
+        if (on) {
+            Spacer(Modifier.height(10.dp))
+            Text("Tamanho da foto", style = MaterialTheme.typography.titleSmall, color = MappColors.Text)
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                NextStreetSize.entries.forEach { s ->
+                    FilterChip(
+                        selected = s == size,
+                        onClick = {
+                            size = s
+                            OverlayPrefs.setNextStreetSize(ctx, s)
+                        },
+                        label = { Text(s.label) },
+                    )
+                }
+            }
+            TextButton(
+                onClick = {
+                    OverlayPrefs.clearNextStreetPosition(ctx)
+                    Toast.makeText(ctx, "A foto volta para o canto de cima, à direita", Toast.LENGTH_SHORT).show()
+                },
+            ) { Text("Voltar a foto para o canto") }
+            if (!hasKey) {
+                IconText(
+                    "⚠️ Precisa da chave do Google: cole em Card → Card de corridas → Fotos da rua.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MappColors.Warn,
+                )
+            } else {
+                Text(
+                    "Cada foto conta no limite de fotos da rua do mês, o mesmo das fotos do Card. Só com o copiloto ligado.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MappColors.TextDim,
+                )
+            }
+            reading?.let { r ->
+                Spacer(Modifier.height(4.dp))
+                Text(nextStreetStatus(r), style = MaterialTheme.typography.bodySmall, color = MappColors.TextDim)
+            }
+        }
+    }
+}
+
+/** Última leitura da navegação, para o motorista conferir: "Última leitura (20:15): Google Maps · ↱ R. Leme · 450 m". */
+private fun nextStreetStatus(r: NavReading): String {
+    val at = clockOf(r.at)
+    val app = r.app ?: return "Última leitura ($at): nenhum app de navegação na frente."
+    val i = r.instruction ?: return "Última leitura ($at): ${app.label} na frente, sem manobra lida."
+    return "Última leitura ($at): ${app.label} · ${i.label} (pelo ${r.source?.label ?: "texto"})."
 }
 
 /**

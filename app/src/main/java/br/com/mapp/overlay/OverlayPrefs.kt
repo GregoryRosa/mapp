@@ -17,6 +17,7 @@ import br.com.mapp.core.geo.StreetTilt
 import br.com.mapp.core.geo.StreetZoom
 import br.com.mapp.core.nav.NavApp
 import br.com.mapp.core.nav.NavHold
+import br.com.mapp.core.nav.NextStreetSize
 import br.com.mapp.core.notify.NoticeLayout
 import br.com.mapp.core.sound.GreatSound
 import br.com.mapp.core.sound.OfferSounds
@@ -64,6 +65,10 @@ object OverlayPrefs {
     const val KEY_CANCEL_MAX = "cancel_max"
     const val KEY_ZONE_IDLE_MIN = "zone_idle_min"
     const val KEY_ZONE_AFTER_RIDE = "zone_after_ride"
+    const val KEY_NEXT_STREET_ON = "next_street_on"
+    const val KEY_NEXT_STREET_SIZE = "next_street_size"
+    const val KEY_NEXT_STREET_X = "next_street_x"
+    const val KEY_NEXT_STREET_Y = "next_street_y"
 
     fun of(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(NAME, Context.MODE_PRIVATE)
@@ -120,6 +125,38 @@ object OverlayPrefs {
 
     fun setZoneIdleMinutes(context: Context, minutes: Int) {
         of(context).edit().putInt(KEY_ZONE_IDLE_MIN, ZoneAsk.sanitize(minutes)).apply()
+    }
+
+    /**
+     * Foto da próxima rua com o Waze/Google Maps navegando (Ajustes → Foto da próxima rua; `core/nav/NextStreet`).
+     * Padrão ligado; só funciona com a chave do Google colada em Card → Card de corridas.
+     */
+    fun isNextStreetOn(context: Context): Boolean = of(context).getBoolean(KEY_NEXT_STREET_ON, true)
+
+    fun setNextStreetOn(context: Context, on: Boolean) {
+        of(context).edit().putBoolean(KEY_NEXT_STREET_ON, on).apply()
+    }
+
+    fun nextStreetSize(context: Context): NextStreetSize = NextStreetSize.fromId(of(context).getString(KEY_NEXT_STREET_SIZE, null))
+
+    fun setNextStreetSize(context: Context, size: NextStreetSize) {
+        of(context).edit().putString(KEY_NEXT_STREET_SIZE, size.id).apply()
+    }
+
+    /** Posição arrastada da foto: (distância da borda direita, distância do topo) em px; null = canto padrão. */
+    fun nextStreetPosition(context: Context): Pair<Int, Int>? {
+        val prefs = of(context)
+        val x = prefs.getInt(KEY_NEXT_STREET_X, -1)
+        val y = prefs.getInt(KEY_NEXT_STREET_Y, -1)
+        return if (x < 0 || y < 0) null else x to y
+    }
+
+    fun setNextStreetPosition(context: Context, x: Int, y: Int) {
+        of(context).edit().putInt(KEY_NEXT_STREET_X, x.coerceAtLeast(0)).putInt(KEY_NEXT_STREET_Y, y.coerceAtLeast(0)).apply()
+    }
+
+    fun clearNextStreetPosition(context: Context) {
+        of(context).edit().remove(KEY_NEXT_STREET_X).remove(KEY_NEXT_STREET_Y).apply()
     }
 
     /** "Ir para lá?" ao terminar a corrida sem outra na fila (tarefa 40). Padrão ligado. */
