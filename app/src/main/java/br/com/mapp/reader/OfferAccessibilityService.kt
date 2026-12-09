@@ -20,6 +20,13 @@ import br.com.mapp.core.copilot.OnlineScreen
 import br.com.mapp.core.earnings.DayEarningsScreen
 import br.com.mapp.core.model.Platform
 import br.com.mapp.core.model.RawOffer
+import br.com.mapp.core.nav.NavApp
+import br.com.mapp.core.nav.NavInstructions
+import br.com.mapp.core.nav.NavInstruction
+import br.com.mapp.core.nav.NavReading
+import br.com.mapp.core.nav.NavSource
+import br.com.mapp.core.nav.NavText
+import br.com.mapp.core.nav.NavTurns
 import br.com.mapp.core.trip.TripCapture
 import br.com.mapp.core.trip.TripDetails
 import br.com.mapp.core.trip.TripDetailsScreen
@@ -42,6 +49,11 @@ import kotlinx.coroutines.flow.asStateFlow
  *  2. IMAGEM — quando o app não entrega o cartão da oferta como texto (caso da Uber), captura a
  *     janela do app e reconhece o texto no aparelho ([ScreenOcr]). Só com o copiloto ligado.
  * O [OfferTracker] junta as duas e decide o que está na tela.
+ *
+ * **Foto da próxima rua** (pedido do dono, 09/12/2026): com a opção ligada ([NavTurns.wanted]) e o Waze ou o
+ * Google Maps na frente, lê também a próxima manobra da navegação ("450 m · R. Leme") — pelo texto da janela
+ * do app de navegação e, se ele não entregar, pela imagem só da parte de cima (o banner). A navegação não manda
+ * eventos ao leitor (o serviço só ouve os apps de corrida): a leitura é por relógio ([navTick]).
  *
  * Proibido: performAction, dispatchGesture ou qualquer outra interação com a tela.
  *
@@ -93,6 +105,28 @@ class OfferAccessibilityService : AccessibilityService() {
     private var burstUntil = 0L
     /** Pacote de cada janela (usado nas duas threads). */
     private val windowPackages = ConcurrentHashMap<Int, String>()
+
+    // ---- Navegação (foto da próxima rua). Main thread.
+    private class NavTarget(val app: NavApp, val windowId: Int, val bounds: Rect)
+
+    /** Leitura da navegação em andamento (texto ou imagem). */
+    private var navBusy = false
+    private var navBusySince = 0L
+    private var lastNavOcrAt = 0L
+    /** Antes disto a leitura das ofertas não captura (a da navegação acabou de capturar). */
+    private var ocrFreeAt = 0L
+    /** App de navegação na frente na última leitura (null = nenhum: a foto some). */
+    private var navOnScreen: NavApp? = null
+
+    private val navTick = Runnable {
+        var next = NAV_IDLE_MS
+        try {
+            next = navStep()
+        } catch (e: Exception) {
+            Log.w(TAG, "Falha ao ler a navegação", e)
+        }
+        scheduleNav(next)
+    }
 
     /** Relê o texto: limpa a oferta se ela sumiu sem gerar evento. */
     private val recheck = Runnable {
@@ -149,6 +183,7 @@ class OfferAccessibilityService : AccessibilityService() {
         Log.i(TAG, "Leitor de ofertas conectado")
         ReaderStatus.setConnected(true)
         _windowContext.value = this
+        scheduleNav(NAV_IDLE_MS)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val engine = try {
                 ScreenOcr(this)
@@ -358,6 +393,8 @@ class OfferAccessibilityService : AccessibilityService() {
             if (now - ocrStartedAt > OCR_TIMEOUT_MS) ocrBusy = false
             return OCR_BUSY_RETRY_MS
         }
+        // A leitura da navegação acabou de capturar: o sistema recusa capturas seguidas.
+        if (now < ocrFreeAt) return ocrFreeAt - now
         tracker.onTick(now)
         // O texto já entregou a oferta completa: não precisa da imagem agora.
         if (tracker.treeHasIt) return OCR_POLL_MS
@@ -551,6 +588,177 @@ class OfferAccessibilityService : AccessibilityService() {
         }
     }
 
+    // ------------------------------------------------------------------ navegação (foto da próxima rua)
+
+    /**
+     * Um passo da leitura da navegação: com a opção ligada, o copiloto ligado e a tela acesa, acha o Waze ou o
+     * Google Maps na frente, lê o texto da janela dele (no [worker]) e, sem a manobra no texto, a imagem do
+     * banner. Devolve em quanto tempo rodar de novo.
+     */
+    private fun navStep(): Long {
+        val now = SystemClock.elapsedRealtime()
+        if (!NavTurns.wanted || !OfferBus.hasListeners || !isScreenOn()) {
+            navGone()
+            return NAV_IDLE_MS
+        }
+        if (navBusy) {
+            if (now - navBusySince < NAV_BUSY_TIMEOUT_MS) return NAV_BUSY_MS
+            navBusy = false
+        }
+        val nav = findNavWindow()
+        if (nav == null) {
+            navGone()
+            return NAV_NO_APP_MS
+        }
+        val bg = worker ?: return NAV_IDLE_MS
+        navBusy = true
+        navBusySince = now
+        bg.post {
+            val texts = try {
+                windowTexts(nav.windowId)
+            } catch (e: Exception) {
+                Log.w(TAG, "Falha ao ler o texto da navegação", e)
+                emptyList()
+            }
+            val found = try {
+                NavInstructions.parseTexts(texts)
+            } catch (e: Exception) {
+                Log.w(TAG, "Falha ao interpretar a navegação", e)
+                null
+            }
+            handler.post {
+                try {
+                    when {
+                        found != null -> {
+                            navBusy = false
+                            publishNav(nav.app, found, NavSource.TREE, texts)
+                        }
+                        !startNavOcr(nav, texts) -> {
+                            navBusy = false
+                            publishNav(nav.app, null, null, texts)
+                        }
+                    }
+                } catch (e: Exception) {
+                    navBusy = false
+                    Log.w(TAG, "Falha ao ler a navegação", e)
+                }
+            }
+        }
+        return NAV_POLL_MS
+    }
+
+    private fun scheduleNav(delayMs: Long) {
+        handler.removeCallbacks(navTick)
+        handler.postDelayed(navTick, delayMs.coerceAtLeast(50L))
+    }
+
+    /** Nenhum app de navegação na frente (ou leitura desligada): avisa uma vez, a foto some. */
+    private fun navGone() {
+        if (navOnScreen == null) return
+        navOnScreen = null
+        NavTurns.publish(NavReading(null, null, null, System.currentTimeMillis()))
+    }
+
+    private fun publishNav(app: NavApp, instruction: NavInstruction?, source: NavSource?, seen: List<String>) {
+        navOnScreen = app
+        val sample = if (instruction == null) seen.take(NAV_SAMPLE) else emptyList()
+        NavTurns.publish(NavReading(app, instruction, source, System.currentTimeMillis(), sample))
+    }
+
+    /**
+     * Janela de aplicativo mais alta (grande) na tela, se for o Waze ou o Google Maps. A Uber (ou outro app) na
+     * frente = null. Sobreposições (a janela de oferta da Uber por cima do Waze, o próprio MApp) não contam.
+     */
+    private fun findNavWindow(): NavTarget? {
+        val list = try {
+            windows
+        } catch (e: Exception) {
+            emptyList()
+        }
+        val metrics = resources.displayMetrics
+        val minArea = metrics.widthPixels.toLong() * metrics.heightPixels * MIN_TARGET_AREA_PERCENT / 100
+        var top: AccessibilityWindowInfo? = null
+        var topBounds: Rect? = null
+        val bounds = Rect()
+        for (window in list) {
+            if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+            window.getBoundsInScreen(bounds)
+            if (bounds.width().toLong() * bounds.height() < minArea) continue
+            val current = top
+            if (current == null || window.layer > current.layer) {
+                top = window
+                topBounds = Rect(bounds)
+            }
+        }
+        val window = top ?: return null
+        val pkg = windowPackages[window.id] ?: packageOf(window)?.also { windowPackages[window.id] = it }
+        val app = NavApp.entries.firstOrNull { it.packageName == pkg } ?: return null
+        return NavTarget(app, window.id, topBounds ?: return null)
+    }
+
+    /** Roda no [worker]: textos da janela [windowId] (o app de navegação). */
+    private fun windowTexts(windowId: Int): List<String> {
+        val window = windows.firstOrNull { it.id == windowId } ?: return emptyList()
+        val root = window.root ?: return emptyList()
+        val out = ArrayList<String>(64)
+        try {
+            collect(root, out, 0, intArrayOf(MAX_NODES))
+        } finally {
+            recycle(root)
+        }
+        return out
+    }
+
+    /**
+     * Lê a manobra pela imagem do banner (parte de cima da janela do app de navegação). Só sem app de corrida
+     * na tela (a imagem é dele) e sem outra captura recente. false = não deu para capturar agora.
+     */
+    private fun startNavOcr(nav: NavTarget, texts: List<String>): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        val engine = ocr ?: return false
+        val now = SystemClock.elapsedRealtime()
+        if (ocrBusy || now < ocrFreeAt || now - lastNavOcrAt < NAV_OCR_INTERVAL_MS || now - lastCycleAt < NAV_OCR_GAP_MS) return false
+        val scene = findScene()
+        if (scene.target != null) return false
+        lastNavOcrAt = now
+        ocrBusy = true
+        ocrStartedAt = now
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) OfferTracker.Mode.WINDOW else OfferTracker.Mode.DISPLAY
+        engine.capture(mode, nav.windowId, nav.bounds, scene.ownWindows, keepTop = NAV_TOP_FRACTION) { result ->
+            // O sistema recusa capturas seguidas: a leitura das ofertas espera um pouco antes da próxima.
+            ocrFreeAt = SystemClock.elapsedRealtime() + OCR_BETWEEN_MODES_MS
+            ocrBusy = false
+            when (result) {
+                is ScreenOcr.Result.Error -> {
+                    navBusy = false
+                    safely { publishNav(nav.app, null, null, texts) }
+                }
+                is ScreenOcr.Result.Ok -> {
+                    val bg = worker
+                    if (bg == null) {
+                        navBusy = false
+                        return@capture
+                    }
+                    bg.post {
+                        val (found, seen) = try {
+                            val kept = result.lines.filter { line -> result.excluded.none { it.intersects(line) } }
+                            NavInstructions.parse(kept.map { NavText(it.text, it.height, it.top, it.left) }, fromImage = true) to
+                                OcrLayout.toTexts(result.lines, result.excluded)
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Falha ao interpretar a imagem da navegação", e)
+                            null to emptyList()
+                        }
+                        handler.post {
+                            navBusy = false
+                            safely { publishNav(nav.app, found, if (found != null) NavSource.IMAGE else null, texts + seen) }
+                        }
+                    }
+                }
+            }
+        }
+        return true
+    }
+
     // ------------------------------------------------------------------ leitura da árvore
 
     /** Textos visíveis (text e contentDescription) das janelas do pacote, em ordem de leitura. */
@@ -714,6 +922,30 @@ class OfferAccessibilityService : AccessibilityService() {
 
         /** Janela do app de corrida menor que isto (% da tela) não é cartão — ex.: o ícone flutuante da Uber. */
         private const val MIN_TARGET_AREA_PERCENT = 12
+
+        // ---- Navegação (foto da próxima rua)
+        /** Waze/Google Maps na frente: lê a manobra a cada tanto (a distância no banner muda andando). */
+        private const val NAV_POLL_MS = 1_500L
+
+        /** Opção desligada, copiloto parado ou tela apagada. */
+        private const val NAV_IDLE_MS = 5_000L
+
+        /** Nenhum app de navegação na frente: só olha as janelas. */
+        private const val NAV_NO_APP_MS = 2_500L
+        private const val NAV_BUSY_MS = 300L
+        private const val NAV_BUSY_TIMEOUT_MS = 8_000L
+
+        /** Leitura do banner pela imagem no máximo a cada tanto (só quando o texto não traz a manobra). */
+        private const val NAV_OCR_INTERVAL_MS = 2_500L
+
+        /** Folga depois de uma leitura das ofertas pela imagem. */
+        private const val NAV_OCR_GAP_MS = 500L
+
+        /** Parte de cima da janela do app de navegação lida pela imagem (o banner da manobra). */
+        private const val NAV_TOP_FRACTION = 0.42f
+
+        /** Textos guardados de uma leitura sem manobra (Registro, para calibrar). */
+        private const val NAV_SAMPLE = 14
 
         /**
          * Liga o log (Logcat, tag "MAppReader") do texto bruto lido de cada tela. Use para capturar

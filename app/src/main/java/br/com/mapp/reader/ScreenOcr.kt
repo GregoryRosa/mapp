@@ -46,13 +46,16 @@ internal class ScreenOcr(private val service: AccessibilityService) {
     /**
      * Captura e reconhece. [OfferTracker.Mode.WINDOW] (Android 14+) pega só a janela [windowId];
      * [OfferTracker.Mode.DISPLAY] pega a tela inteira e recorta em [bounds] (a área da janela do app de
-     * corrida), ignorando [ownWindows] (janelas do próprio MApp). [callback] é chamado uma vez, na main thread.
+     * corrida), ignorando [ownWindows] (janelas do próprio MApp). [keepTop] < 1 = lê só a parte de cima da
+     * janela (essa fração da altura — o banner da manobra do Waze/Google Maps). [callback] é chamado uma vez,
+     * na main thread.
      */
     fun capture(
         mode: OfferTracker.Mode,
         windowId: Int,
         bounds: Rect,
         ownWindows: List<Rect>,
+        keepTop: Float = 1f,
         callback: (Result) -> Unit,
     ) {
         val started = SystemClock.elapsedRealtime()
@@ -73,11 +76,12 @@ internal class ScreenOcr(private val service: AccessibilityService) {
                         return
                     }
                     val excluded = ArrayList<Rect>()
-                    val cropped = if (useWindow) full else cropTo(full, bounds, ownWindows, excluded)
-                    if (cropped == null) {
+                    val whole = if (useWindow) full else cropTo(full, bounds, ownWindows, excluded)
+                    if (whole == null) {
                         deliver(Result.Error("janela fora da tela"))
                         return
                     }
+                    val cropped = if (keepTop < 1f) topOf(whole, keepTop) else whole
                     val scale = if (cropped.width > MAX_WIDTH) MAX_WIDTH.toFloat() / cropped.width else 1f
                     val image = if (scale < 1f) shrink(cropped, scale) else cropped
                     val boxes = excluded.map {
@@ -174,6 +178,15 @@ internal class ScreenOcr(private val service: AccessibilityService) {
         if (crop.width() == full.width && crop.height() == full.height) return full
         val part = Bitmap.createBitmap(full, crop.left, crop.top, crop.width(), crop.height())
         if (part !== full) full.recycle()
+        return part
+    }
+
+    /** Só a parte de cima da imagem (as coordenadas não mudam: o recorte começa no topo). */
+    private fun topOf(source: Bitmap, fraction: Float): Bitmap {
+        val height = (source.height * fraction).toInt().coerceIn(MIN_SIDE.coerceAtMost(source.height), source.height)
+        if (height >= source.height) return source
+        val part = Bitmap.createBitmap(source, 0, 0, source.width, height)
+        if (part !== source) source.recycle()
         return part
     }
 

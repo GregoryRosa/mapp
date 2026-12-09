@@ -133,6 +133,8 @@ class OverlayService : LifecycleService() {
     private var offDayAsk: OffDayAskView? = null
     /** "Ir para lá?": zona quente mais próxima quando parado ou ao terminar a corrida (tarefas 33 e 40). */
     private var zoneSuggestions: ZoneSuggestions? = null
+    /** Foto da próxima rua com o Waze/Google Maps navegando (`overlay/NextStreetPhoto`). */
+    private var nextStreet: NextStreetPhoto? = null
     private var profiles: List<FilterProfile> = emptyList()
     private var activeProfile: FilterProfile = FilterProfile()
 
@@ -288,6 +290,8 @@ class OverlayService : LifecycleService() {
             busy = { cancelAsk?.isAsking == true },
         )
         zoneSuggestions = zoneAsk
+        // Waze/Google Maps navegando: foto do Street View da próxima rua no canto de cima, à direita.
+        nextStreet = NextStreetPhoto(this, lifecycleScope, host = { host }, location = loc).also { it.start() }
         lifecycleScope.launch { OfferBus.rideOnline.collect { zoneAsk.onOnline(it) } }
         lifecycleScope.launch { OfferBus.evaluated.collect { if (it != null) zoneAsk.onOffer() } }
         lifecycleScope.launch {
@@ -1521,6 +1525,8 @@ class OverlayService : LifecycleService() {
         offDayAsk = null
         zoneSuggestions?.destroy()
         zoneSuggestions = null
+        nextStreet?.destroy()
+        nextStreet = null
         host = null
         voice?.shutdown()
         voice = null
@@ -1661,6 +1667,7 @@ class OverlayService : LifecycleService() {
         offDayAsk?.destroy()
         offDayAsk = null
         zoneSuggestions?.hostChanged()
+        nextStreet?.hostChanged()
         host = next
         if (next == null) {
             Log.w(TAG, "Sem leitor nem permissão de sobreposição; ícone e cartão não exibidos")

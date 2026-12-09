@@ -9,6 +9,7 @@ import android.os.Looper
 import android.util.Log
 import androidx.core.content.ContextCompat
 import br.com.mapp.core.model.GeoPoint
+import br.com.mapp.core.nav.MoveFix
 import br.com.mapp.core.shift.Fix
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
@@ -126,6 +127,45 @@ class LocationProvider private constructor(context: Context) {
         awaitClose { client.removeLocationUpdates(callback) }
     }
 
+    /**
+     * GPS preciso com rumo e velocidade, para a foto da próxima rua (só enquanto o Waze/Google Maps está
+     * navegando na frente: gasta mais bateria que [updates]).
+     */
+    @SuppressLint("MissingPermission")
+    fun moves(intervalMs: Long = MOVE_INTERVAL_MS): Flow<MoveFix> = callbackFlow {
+        if (!hasPermission()) {
+            close()
+            return@callbackFlow
+        }
+        val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, intervalMs)
+            .setMinUpdateIntervalMillis(intervalMs / 2)
+            .build()
+        val callback = object : LocationCallback() {
+            override fun onLocationResult(result: LocationResult) {
+                result.locations.forEach { loc ->
+                    val point = loc.toGeoPoint()
+                    lastKnown = point
+                    trySend(
+                        MoveFix(
+                            point,
+                            bearing = if (loc.hasBearing()) loc.bearing.toDouble() else null,
+                            speed = if (loc.hasSpeed()) loc.speed.toDouble() else null,
+                            at = System.currentTimeMillis(),
+                        ),
+                    )
+                }
+            }
+        }
+        try {
+            client.requestLocationUpdates(request, callback, Looper.getMainLooper())
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Permissão de localização revogada", e)
+            close()
+            return@callbackFlow
+        }
+        awaitClose { client.removeLocationUpdates(callback) }
+    }
+
     private fun Location.toGeoPoint() = GeoPoint(latitude, longitude)
 
     companion object {
@@ -133,6 +173,7 @@ class LocationProvider private constructor(context: Context) {
         private const val CURRENT_TIMEOUT_MS = 5_000L
         private const val UPDATE_INTERVAL_MS = 15_000L
         private const val TRACK_INTERVAL_MS = 5_000L
+        private const val MOVE_INTERVAL_MS = 2_000L
 
         @Volatile
         private var instance: LocationProvider? = null

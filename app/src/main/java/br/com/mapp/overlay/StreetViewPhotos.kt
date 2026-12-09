@@ -13,7 +13,10 @@ import br.com.mapp.core.geo.StreetFraming
 import br.com.mapp.core.geo.StreetView
 import br.com.mapp.core.geo.StreetViewBudget
 import br.com.mapp.core.geo.StreetZoom
+import br.com.mapp.core.geo.StreetTilt
 import br.com.mapp.core.model.GeoPoint
+import br.com.mapp.core.nav.NextStreet
+import br.com.mapp.core.nav.StreetShot
 import br.com.mapp.core.route.RouteStop
 import br.com.mapp.maps.MapViews
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +25,7 @@ import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlin.math.roundToInt
 
 /**
  * Busca as fotos dos pontos da corrida: foto da rua (Street View) ou vista de cima (satélite, Maps
@@ -220,6 +224,97 @@ object StreetViewPhotos {
             Result.Missing("Sem internet", retry = true)
         }
     }
+
+    /**
+     * **Foto da próxima rua** da navegação (`core/nav/NextStreet`, pedido do dono em 09/12/2026): a panorâmica
+     * mais perto do ponto [StreetShot.lookFrom] (dentro da rua nova) com a câmera virada para ela; sem foto lá
+     * (rua de terra sem Street View), a da esquina olhando a entrada da rua. Mesma chave e mesmo limite do mês
+     * das fotos do Card; manda ao Google só a coordenada desses pontos.
+     */
+    suspend fun loadNextStreet(context: Context, shot: StreetShot): Result {
+        val key = OverlayPrefs.streetViewKey(context)
+            ?: return Result.Missing("Cole a chave do Google em Card", retry = true)
+        val tilt = StreetTilt.snap(OverlayPrefs.streetTilt(context))
+        val id = "next:${StreetView.cacheKey(shot.lookFrom)}:${shot.heading.roundToInt()}:${shot.ahead}:$tilt"
+        cache.get(id)?.let { return it }
+        val result = withContext(Dispatchers.IO) { fetchNextStreet(context.applicationContext, shot, key, tilt) }
+        if (!(result is Result.Missing && result.retry)) cache.put(id, result)
+        return result
+    }
+
+    private fun fetchNextStreet(context: Context, shot: StreetShot, key: String, tilt: Int): Result {
+        // 1) Metadados (grátis): foto dentro da rua nova; sem ela, a da esquina.
+        var meta = metadata(shot.lookFrom, key, NEXT_RADIUS_M)
+        if (meta is Meta.None && !shot.ahead) meta = metadata(shot.turnPoint, key, NEXT_CORNER_RADIUS_M)
+        val json = when (meta) {
+            is Meta.Found -> meta.json
+            is Meta.None -> return Result.Missing("Sem foto da rua aqui")
+            is Meta.Failed -> return meta.missing
+        }
+        val panoId = json.optString("pano_id").takeIf { it.isNotBlank() }
+            ?: return Result.Missing("Foto indisponível", retry = true)
+        val heading = NextStreet.cameraHeading(shot, panoOf(json))
+        val fov = if (shot.ahead) NextStreet.FOV_AHEAD else NextStreet.FOV_STREET
+
+        // 2) A foto conta no limite do mês (o mesmo das fotos do Card).
+        val month = StreetViewBudget.monthOf(System.currentTimeMillis())
+        synchronized(budgetLock) {
+            val budget = OverlayPrefs.streetViewBudget(context)
+            if (!budget.canSpend(month)) return Result.Missing("Limite de fotos do mês", retry = true)
+            OverlayPrefs.setStreetViewBudget(context, budget.spend(month))
+        }
+        return try {
+            val (code, bytes) = get(StreetView.panoImageUrl(panoId, key, heading, tilt, fov, NEXT_WIDTH, NEXT_HEIGHT))
+            if (code != 200) return Result.Missing("Sem foto da rua aqui")
+            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                ?: return Result.Missing("Foto indisponível", retry = true)
+            Result.Photo(bitmap, StreetView.credit(json.optString("copyright"), json.optString("date")))
+        } catch (e: IOException) {
+            Result.Missing("Sem internet", retry = true)
+        }
+    }
+
+    private sealed interface Meta {
+        data class Found(val json: JSONObject) : Meta
+        data object None : Meta
+        data class Failed(val missing: Result.Missing) : Meta
+    }
+
+    private fun metadata(point: GeoPoint, key: String, radius: Int): Meta {
+        val json = try {
+            val (code, body) = get(StreetView.metadataUrl(point, key, radius))
+            if (code != 200) return Meta.Failed(Result.Missing("Foto indisponível", retry = true))
+            JSONObject(body.decodeToString())
+        } catch (e: IOException) {
+            return Meta.Failed(Result.Missing("Sem internet", retry = true))
+        } catch (e: Exception) {
+            Log.w(TAG, "Metadados inválidos", e)
+            return Meta.Failed(Result.Missing("Foto indisponível", retry = true))
+        }
+        return when (val status = json.optString("status")) {
+            "OK" -> Meta.Found(json)
+            "ZERO_RESULTS", "NOT_FOUND" -> Meta.None
+            "REQUEST_DENIED" -> {
+                Log.w(TAG, "Chave recusada: ${json.optString("error_message")}")
+                Meta.Failed(Result.Missing("Chave recusada pelo Google", retry = true))
+            }
+            "OVER_QUERY_LIMIT" -> Meta.Failed(Result.Missing("Cota do Google esgotada", retry = true))
+            else -> {
+                Log.w(TAG, "Status $status: ${json.optString("error_message")}")
+                Meta.Failed(Result.Missing("Foto indisponível", retry = true))
+            }
+        }
+    }
+
+    /** Foto da próxima rua: procura a panorâmica até esta distância do ponto dentro da rua nova. */
+    private const val NEXT_RADIUS_M = 40
+
+    /** Sem foto dentro da rua nova: a da esquina, até esta distância. */
+    private const val NEXT_CORNER_RADIUS_M = 35
+
+    /** 4:3, pequena (vai num quadro de ~1/3 da tela; ampliada fica até ~86%). */
+    private const val NEXT_WIDTH = 480
+    private const val NEXT_HEIGHT = 360
 
     /**
      * De onde a foto foi tirada (`location` dos metadados): é o ponto da câmera, dentro da rua.

@@ -38,8 +38,24 @@ object StreetView {
     /** Fotos no Card: coleta, paradas e destino, no máximo estas. */
     const val MAX_PHOTOS = 3
 
-    fun metadataUrl(point: GeoPoint, key: String): String =
-        "$HOST/metadata?location=${coord(point)}&radius=$RADIUS_M&source=outdoor&key=${enc(key)}"
+    fun metadataUrl(point: GeoPoint, key: String, radius: Int = RADIUS_M): String =
+        "$HOST/metadata?location=${coord(point)}&radius=$radius&source=outdoor&key=${enc(key)}"
+
+    /**
+     * Foto de uma panorâmica já conhecida ([panoId], dos metadados) com a câmera no rumo [heading] e inclinada
+     * [pitchDown] graus para baixo — a foto da próxima rua da navegação (`core/nav/NextStreet`).
+     */
+    fun panoImageUrl(
+        panoId: String,
+        key: String,
+        heading: Double,
+        pitchDown: Int,
+        fov: Int,
+        width: Int,
+        height: Int,
+    ): String =
+        "$HOST?size=${width}x$height&pano=${enc(panoId)}&heading=" + String.format(Locale.US, "%.1f", heading) +
+            "&fov=${fov.coerceIn(10, 120)}&pitch=${-pitchDown}&return_error_code=true&key=${enc(key)}"
 
     /**
      * Foto do ponto. [framing] decide para onde a câmera olha:

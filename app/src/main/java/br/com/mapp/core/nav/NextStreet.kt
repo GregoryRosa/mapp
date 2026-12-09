@@ -1,0 +1,203 @@
+package br.com.mapp.core.nav
+
+import br.com.mapp.core.geo.StreetView
+import br.com.mapp.core.model.GeoPoint
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.abs
+import kotlin.math.asin
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
+
+/** Posição do GPS com o rumo (graus, 0 = norte) e a velocidade (m/s) quando o aparelho informa. */
+data class MoveFix(val point: GeoPoint, val bearing: Double?, val speed: Double?, val at: Long)
+
+/**
+ * Onde tirar a foto da próxima rua: [turnPoint] = esquina estimada; [lookFrom] = ponto pedido ao Street View
+ * (dentro da rua nova, ou antes da esquina quando o lado não é conhecido); [heading] = rumo da rua nova (ou o
+ * rumo do carro, olhando a esquina de frente, quando [ahead]).
+ */
+data class StreetShot(val turnPoint: GeoPoint, val lookFrom: GeoPoint, val heading: Double, val ahead: Boolean)
+
+/** De onde veio a leitura da tela da navegação. */
+enum class NavSource(val label: String) { TREE("texto"), IMAGE("imagem") }
+
+/**
+ * Uma leitura da tela da navegação. [app] null = nenhum app de navegação na frente (a foto some).
+ * [instruction] null com [app] = o app está na tela mas a manobra não foi lida ([sample] = textos vistos, só
+ * para o Registro).
+ */
+data class NavReading(
+    val app: NavApp?,
+    val instruction: NavInstruction?,
+    val source: NavSource?,
+    val at: Long,
+    val sample: List<String> = emptyList(),
+)
+
+/**
+ * Canal entre o leitor (Acessibilidade) e a foto da próxima rua no copiloto. [wanted] = o copiloto quer a
+ * leitura (opção ligada + chave do Google): sem isso o leitor nem olha a navegação.
+ */
+object NavTurns {
+    @Volatile
+    var wanted: Boolean = false
+
+    private val _reading = MutableStateFlow<NavReading?>(null)
+    val reading: StateFlow<NavReading?> = _reading.asStateFlow()
+
+    fun publish(reading: NavReading) {
+        _reading.value = reading
+    }
+}
+
+/** Tamanho da foto no canto da tela (Ajustes → Foto da próxima rua): fração da largura da tela. */
+enum class NextStreetSize(val id: String, val label: String, val widthFraction: Double) {
+    SMALL("p", "Pequena", 0.30),
+    MEDIUM("m", "Média", 0.36),
+    LARGE("g", "Grande", 0.44);
+
+    companion object {
+        val DEFAULT = MEDIUM
+
+        /** Ampliada pelo toque. */
+        const val ENLARGED_FRACTION = 0.86
+
+        fun fromId(id: String?): NextStreetSize = entries.firstOrNull { it.id == id } ?: DEFAULT
+    }
+}
+
+/**
+ * **Foto da próxima rua** (pedido do dono, 09/12/2026): com o Waze ou o Google Maps navegando, a foto do
+ * Street View da rua em que vai virar, para ver antes se ela é asfaltada ou de terra. Kotlin puro, testes em
+ * `NextStreetTest`.
+ *
+ * A esquina é estimada pelo GPS: a posição andando a distância da instrução ("450 m") no rumo atual. A foto é
+ * pedida perto da curva ([FETCH_WITHIN_M]) — longe, a rota pode fazer curva e a estimativa erra. Com o lado
+ * conhecido, a câmera olha **para dentro da rua nova** (rumo do carro ± o ângulo da manobra); sem o lado (leitura
+ * pela imagem: a seta é desenho), o rumo vem do ponto da rua achado pelo Geocoder, ou a foto olha a esquina de
+ * frente, um pouco antes dela.
+ */
+object NextStreet {
+
+    /** A foto é pedida quando a manobra fica a esta distância ou menos. */
+    const val FETCH_WITHIN_M = 350
+
+    /** Mais perto que isto a curva já está acontecendo: não pede (a instrução muda logo depois). */
+    const val MIN_FETCH_M = 12
+
+    /** Quanto para dentro da rua nova fica o ponto pedido ao Street View. */
+    const val INTO_STREET_M = 35.0
+
+    /** Sem o lado: a foto é tirada este tanto antes da esquina, olhando para ela. */
+    const val BEFORE_CORNER_M = 25.0
+
+    /** GPS mais velho que isto não serve para estimar a esquina. */
+    const val FIX_MAX_AGE_MS = 12_000L
+
+    /** Navegação fora da tela por este tempo: a foto some. */
+    const val HIDE_AFTER_MS = 4_000L
+
+    /** Sem leitura de navegação por este tempo: o GPS rápido da foto desliga. */
+    const val GPS_OFF_AFTER_MS = 30_000L
+
+    /** Aviso "sem foto da rua aqui" fica este tanto na tela. */
+    const val MESSAGE_MS = 5_000L
+
+    /** Rumo pelo deslocamento entre duas posições: só a partir desta distância (GPS parado tremula). */
+    const val MIN_MOVE_M = 6.0
+
+    /** Rumo do próprio GPS só vale andando (parado, o aparelho devolve rumo aleatório). */
+    const val MIN_SPEED_MS = 1.5
+
+    /** Ponto da rua achado pelo Geocoder longe disto da esquina é de outro trecho (ou outra rua). */
+    const val MAX_STREET_POINT_M = 1_500.0
+    const val MIN_STREET_POINT_M = 15.0
+
+    /** Foto mais longe que isto da esquina, para o lado da rua nova, já está dentro dela. */
+    const val IN_STREET_M = 12.0
+    const val IN_STREET_ANGLE = 50.0
+
+    /** Campo de visão: rua nova (mais fechado) e esquina de frente (mais aberto, pega os dois lados). */
+    const val FOV_STREET = 90
+    const val FOV_AHEAD = 110
+
+    private const val EARTH_M = 6_371_000.0
+
+    /** Mesma manobra = mesma rua e mesmo lado; a distância muda a cada leitura e não conta. */
+    fun key(instruction: NavInstruction): String = NavInstructions.streetKey(instruction.street) + "|" + instruction.turn.name
+
+    /** Esta manobra pede foto agora? (rua nova perto, não é "siga em frente"). */
+    fun wantsPhoto(instruction: NavInstruction): Boolean {
+        val meters = instruction.meters ?: return false
+        if (instruction.turn == TurnSide.STRAIGHT) return false
+        return meters in MIN_FETCH_M..FETCH_WITHIN_M
+    }
+
+    /**
+     * Rumo do carro: o do GPS andando; senão, o do deslocamento desde [previous] (a partir de [MIN_MOVE_M]);
+     * senão null.
+     */
+    fun heading(previous: MoveFix?, fix: MoveFix): Double? {
+        val own = fix.bearing?.takeIf { fix.speed == null || fix.speed >= MIN_SPEED_MS }
+        if (own != null) return normalize(own)
+        if (previous == null) return null
+        if (StreetView.metersBetween(previous.point, fix.point) < MIN_MOVE_M) return null
+        return StreetView.bearing(previous.point, fix.point)
+    }
+
+    /**
+     * Onde fotografar. [heading] = rumo do carro; [streetPoint] = um ponto da rua nova achado pelo Geocoder
+     * (usado só quando a instrução não diz o lado). null sem a distância da instrução.
+     */
+    fun plan(here: GeoPoint, heading: Double, instruction: NavInstruction, streetPoint: GeoPoint? = null): StreetShot? {
+        val meters = instruction.meters ?: return null
+        val turnPoint = destination(here, heading, meters.toDouble())
+        val newHeading = instruction.turn.degrees?.let { normalize(heading + it) }
+            ?: streetPoint
+                ?.takeIf { StreetView.metersBetween(turnPoint, it) in MIN_STREET_POINT_M..MAX_STREET_POINT_M }
+                ?.let { StreetView.bearing(turnPoint, it) }
+        return if (newHeading != null) {
+            StreetShot(turnPoint, destination(turnPoint, newHeading, INTO_STREET_M), newHeading, ahead = false)
+        } else {
+            StreetShot(turnPoint, destination(turnPoint, normalize(heading + 180.0), BEFORE_CORNER_M), normalize(heading), ahead = true)
+        }
+    }
+
+    /**
+     * Para onde virar a câmera da foto tirada em [pano] (ponto de onde o Google fotografou, dos metadados):
+     * - foto já dentro da rua nova → olha ao longo dela ([StreetShot.heading]);
+     * - foto antes da esquina (o Google não tem foto da rua nova, ou ela fica na via de onde se vem) → olha
+     *   para o ponto da rua nova, isto é, para a entrada dela;
+     * - sem o lado ([StreetShot.ahead]) → olha a esquina de frente.
+     */
+    fun cameraHeading(shot: StreetShot, pano: GeoPoint?): Double {
+        if (pano == null) return shot.heading
+        if (shot.ahead) {
+            return if (StreetView.metersBetween(pano, shot.turnPoint) >= MIN_MOVE_M) StreetView.bearing(pano, shot.turnPoint) else shot.heading
+        }
+        val fromTurn = StreetView.metersBetween(shot.turnPoint, pano)
+        if (fromTurn >= IN_STREET_M && angleDiff(StreetView.bearing(shot.turnPoint, pano), shot.heading) <= IN_STREET_ANGLE) {
+            return shot.heading
+        }
+        return if (StreetView.metersBetween(pano, shot.lookFrom) >= MIN_MOVE_M) StreetView.bearing(pano, shot.lookFrom) else shot.heading
+    }
+
+    /** Ponto a [meters] de [from] no rumo [bearingDeg]. */
+    fun destination(from: GeoPoint, bearingDeg: Double, meters: Double): GeoPoint {
+        val d = meters / EARTH_M
+        val b = Math.toRadians(bearingDeg)
+        val lat1 = Math.toRadians(from.lat)
+        val lon1 = Math.toRadians(from.lon)
+        val lat2 = asin(sin(lat1) * cos(d) + cos(lat1) * sin(d) * cos(b))
+        val lon2 = lon1 + atan2(sin(b) * sin(d) * cos(lat1), cos(d) - sin(lat1) * sin(lat2))
+        return GeoPoint(Math.toDegrees(lat2), (Math.toDegrees(lon2) + 540.0) % 360.0 - 180.0)
+    }
+
+    /** Diferença entre dois rumos, 0–180°. */
+    fun angleDiff(a: Double, b: Double): Double = abs(((a - b) % 360.0 + 540.0) % 360.0 - 180.0)
+
+    fun normalize(deg: Double): Double = ((deg % 360.0) + 360.0) % 360.0
+}
