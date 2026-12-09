@@ -79,15 +79,16 @@ object NavTurns {
 
 /** Tamanho da foto no canto da tela (Ajustes → Foto da próxima rua): fração da largura da tela. */
 enum class NextStreetSize(val id: String, val label: String, val widthFraction: Double) {
+    // Bem diferentes entre si (correção de 09/12/2026: 30/36/44% quase não se distinguiam).
     SMALL("p", "Pequena", 0.30),
-    MEDIUM("m", "Média", 0.36),
-    LARGE("g", "Grande", 0.44);
+    MEDIUM("m", "Média", 0.45),
+    LARGE("g", "Grande", 0.62);
+
+    /** Tocar na foto: Pequena → Média → Grande → Pequena (o mesmo tamanho dos Ajustes). */
+    fun next(): NextStreetSize = entries[(ordinal + 1) % entries.size]
 
     companion object {
         val DEFAULT = MEDIUM
-
-        /** Ampliada pelo toque. */
-        const val ENLARGED_FRACTION = 0.86
 
         fun fromId(id: String?): NextStreetSize = entries.firstOrNull { it.id == id } ?: DEFAULT
     }
