@@ -261,13 +261,18 @@ class NextStreetTest {
     }
 
     @Test
-    fun tapCyclesTheThreeSizes() {
+    fun tapCyclesTheFourSizes() {
+        assertEquals(listOf(0.30, 0.45, 0.75, 1.00), NextStreetSize.entries.map { it.widthFraction })
+        assertEquals(NextStreetSize.SMALL, NextStreetSize.TINY.next())
         assertEquals(NextStreetSize.MEDIUM, NextStreetSize.SMALL.next())
         assertEquals(NextStreetSize.LARGE, NextStreetSize.MEDIUM.next())
-        assertEquals(NextStreetSize.SMALL, NextStreetSize.LARGE.next())
-        assertEquals(NextStreetSize.MEDIUM, NextStreetSize.fromId(null))
-        assertEquals(NextStreetSize.LARGE, NextStreetSize.fromId("g"))
-        // Bem diferentes entre si: cada passo cresce pelo menos 1/3.
-        NextStreetSize.entries.zipWithNext().forEach { (a, b) -> assertTrue(b.widthFraction >= a.widthFraction * 1.33) }
+        assertEquals(NextStreetSize.TINY, NextStreetSize.LARGE.next())
+        assertEquals("100%", NextStreetSize.LARGE.percent)
+        assertEquals(NextStreetSize.SMALL, NextStreetSize.fromId(null))
+        assertEquals(NextStreetSize.MEDIUM, NextStreetSize.fromId(NextStreetSize.MEDIUM.id))
+        // Salvo pela versão de 3 tamanhos: vira o mais perto.
+        assertEquals(NextStreetSize.TINY, NextStreetSize.fromId("p"))
+        assertEquals(NextStreetSize.SMALL, NextStreetSize.fromId("m"))
+        assertEquals(NextStreetSize.MEDIUM, NextStreetSize.fromId("g"))
     }
 }

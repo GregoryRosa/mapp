@@ -28,10 +28,15 @@ import kotlin.math.hypot
  * banner do Waze/Google Maps —, pequeno para não tapar a navegação. Embaixo da foto, a manobra ("↱ R. Leme ·
  * 450 m") e o crédito do Google.
  *
- * Toques (só no quadro; o resto da tela continua da navegação): **tocar** troca o tamanho — Pequena → Média →
- * Grande → Pequena, salvo como o tamanho dos Ajustes (correção de 09/12/2026: antes o toque só alternava entre o
- * tamanho dos Ajustes e quase a tela toda) —, **arrastar** muda de lugar (fica salvo), **segurar** fecha até a
- * próxima manobra. O tamanho é relido a cada leitura: mudar nos Ajustes vale na hora.
+ * Toques (só no quadro; o resto da tela continua da navegação): **tocar** troca o tamanho — Muito pequena (30% da
+ * largura) → Pequena (45%) → Média (75%) → Grande (100%) → Muito pequena, salvo como o tamanho dos Ajustes —,
+ * **arrastar** muda de lugar, **segurar** fecha até a próxima manobra. O tamanho é relido a cada leitura: mudar
+ * nos Ajustes vale na hora.
+ *
+ * **Posição:** onde o dedo larga o quadro fica salvo (`OverlayPrefs.nextStreetPosition`: distância da borda
+ * direita e do topo) e é relido toda vez que o quadro abre — foto nova, navegação fechada e aberta, opção
+ * desligada e ligada, celular reiniciado —, até *Voltar a foto para o canto* nos Ajustes. Num tamanho maior que
+ * não caiba ali, o quadro encosta na borda só naquela vez; a posição salva não muda.
  */
 class NextStreetView(
     private val host: OverlayHost,
@@ -206,7 +211,7 @@ class NextStreetView(
         picture.layoutParams = LinearLayout.LayoutParams(width, width * 3 / 4)
         label.maxWidth = width
         credit.maxWidth = width
-        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (wanted == NextStreetSize.LARGE) 14f else 12f)
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (wanted.widthFraction >= BIG_TEXT_FRACTION) 14f else 12f)
         return true
     }
 
@@ -262,7 +267,11 @@ class NextStreetView(
                     }
                 }
             }
-            MotionEvent.ACTION_CANCEL -> handler.removeCallbacks(longPress)
+            MotionEvent.ACTION_CANCEL -> {
+                handler.removeCallbacks(longPress)
+                // O sistema tirou o toque no meio do arrasto: guarda onde o quadro ficou.
+                if (dragging && !longFired) onMoved(params.x, params.y)
+            }
         }
         return true
     }
@@ -292,6 +301,9 @@ class NextStreetView(
 
         /** Altura da manobra + crédito embaixo da foto (para não passar da borda de baixo). */
         const val CAPTION_DP = 40
+
+        /** A partir desta largura a manobra embaixo da foto fica com letra maior. */
+        const val BIG_TEXT_FRACTION = 0.7
         const val LONG_PRESS_MS = 650L
         val WHITE = 0xFFFFFFFF.toInt()
         val DIM = 0xFFB0BEC5.toInt()
