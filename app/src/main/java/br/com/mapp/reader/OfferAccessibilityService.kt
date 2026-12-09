@@ -697,13 +697,31 @@ class OfferAccessibilityService : AccessibilityService() {
         return NavTarget(app, window.id, topBounds ?: return null)
     }
 
-    /** Roda no [worker]: textos da janela [windowId] (o app de navegação). */
+    /**
+     * Roda no [worker]: textos da janela [windowId] (o app de navegação), **sempre lidos de novo**.
+     *
+     * O leitor só recebe eventos dos apps de corrida (`packageNames` no `accessibility_config`), então o Android
+     * nunca avisa o cache de nós da Acessibilidade que o banner da navegação mudou: a leitura devolvia sempre a
+     * 1ª manobra e a foto ficava travada na mesma rua até alguma janela mexer — arrastar a foto limpava o cache
+     * (correção de 09/12/2026). Android 13+: apaga do cache a árvore da janela e pede de novo; antes, relê cada nó
+     * ([AccessibilityNodeInfo.refresh]).
+     */
     private fun windowTexts(windowId: Int): List<String> {
         val window = windows.firstOrNull { it.id == windowId } ?: return emptyList()
-        val root = window.root ?: return emptyList()
+        var root = window.root ?: return emptyList()
+        var refreshEach = true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            try {
+                clearCachedSubtree(root)
+                window.root?.let { root = it }
+                refreshEach = false
+            } catch (e: Exception) {
+                Log.w(TAG, "Não deu para limpar o cache da navegação; relendo nó a nó", e)
+            }
+        }
         val out = ArrayList<String>(64)
         try {
-            collect(root, out, 0, intArrayOf(MAX_NODES))
+            collect(root, out, 0, intArrayOf(MAX_NODES), refresh = refreshEach)
         } finally {
             recycle(root)
         }
@@ -804,8 +822,16 @@ class OfferAccessibilityService : AccessibilityService() {
         return out
     }
 
-    private fun collect(node: AccessibilityNodeInfo, out: MutableList<String>, depth: Int, budget: IntArray) {
+    /** [refresh] = relê o nó do app antes (o cache pode estar velho: navegação, que não manda eventos ao leitor). */
+    private fun collect(
+        node: AccessibilityNodeInfo,
+        out: MutableList<String>,
+        depth: Int,
+        budget: IntArray,
+        refresh: Boolean = false,
+    ) {
         if (depth > MAX_DEPTH || budget[0]-- <= 0) return
+        if (refresh && !node.refresh()) return
         if (node.isVisibleToUser) {
             val text = node.text?.toString()?.trim()
             if (!text.isNullOrEmpty()) out += text
@@ -815,7 +841,7 @@ class OfferAccessibilityService : AccessibilityService() {
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
             try {
-                collect(child, out, depth + 1, budget)
+                collect(child, out, depth + 1, budget, refresh)
             } finally {
                 recycle(child)
             }
