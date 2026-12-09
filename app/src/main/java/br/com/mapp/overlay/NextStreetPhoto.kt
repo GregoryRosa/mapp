@@ -3,6 +3,7 @@ package br.com.mapp.overlay
 import android.content.Context
 import br.com.mapp.core.geo.PhotoView
 import br.com.mapp.core.geo.SatelliteShot
+import br.com.mapp.core.model.GeoPoint
 import br.com.mapp.core.nav.MoveFix
 import br.com.mapp.core.nav.NavApp
 import br.com.mapp.core.nav.NavInstruction
@@ -34,12 +35,20 @@ import kotlinx.coroutines.launch
  * manobra.
  *
  * Roda dentro do copiloto (`OverlayService`), na main thread.
+ *
+ * **Teste** ([test], Ajustes → *Testar com o Google Maps*, pedido do dono em 09/12/2026): a instância do
+ * [NextStreetTester], sem copiloto nem jornada. A foto sai assim que a manobra é lida, sem precisar andar
+ * ([NextStreet.testByName]): parado, é a da rua da instrução pelo nome, achada perto de [startPoint] (posição
+ * de quando o botão foi tocado — com o MApp em segundo plano o GPS pode não chegar). Enquanto o teste roda, a
+ * instância do copiloto fica quieta (uma foto só na tela).
  */
 class NextStreetPhoto(
     private val ctx: Context,
     private val scope: CoroutineScope,
     private val host: () -> OverlayHost?,
     private val location: LocationProvider,
+    private val test: Boolean = false,
+    private val startPoint: GeoPoint? = null,
 ) {
     private var view: NextStreetView? = null
     private var viewHost: OverlayHost? = null
@@ -79,7 +88,7 @@ class NextStreetPhoto(
         scope.launch { gpsOn.collectLatest { on -> if (on) location.moves().collect { onFix(it) } } }
         scope.launch {
             while (isActive) {
-                NavTurns.wanted = enabled()
+                if (!test) NavTurns.wanted = enabled()
                 tick()
                 delay(TICK_MS)
             }
@@ -96,19 +105,33 @@ class NextStreetPhoto(
     }
 
     fun destroy() {
-        NavTurns.wanted = false
+        if (!test) NavTurns.wanted = false
         job?.cancel()
         gpsOn.value = false
         hostChanged()
     }
 
-    private fun enabled(): Boolean = OverlayPrefs.isNextStreetOn(ctx) && OverlayPrefs.streetViewKey(ctx) != null
+    /**
+     * Ligada agora? Teste: só com a chave, enquanto o teste dura (vale mesmo com a opção desligada). Copiloto: a
+     * opção e a chave, e nenhum teste rodando (a foto do teste é a da outra instância).
+     */
+    private fun enabled(): Boolean {
+        val testing = NavTurns.testing(System.currentTimeMillis())
+        if (OverlayPrefs.streetViewKey(ctx) == null) return false
+        return if (test) testing else !testing && OverlayPrefs.isNextStreetOn(ctx)
+    }
+
+    /** Texto embaixo da foto (o teste ganha o 🧪 na frente). */
+    private fun labelOf(i: NavInstruction): String = if (test) "🧪 ${i.label}" else i.label
 
     private fun onReading(reading: NavReading) {
         val app = reading.app ?: return
         if (!enabled()) return
+        // O teste começa com a última leitura guardada: só vale a de agora.
+        if (test && System.currentTimeMillis() - reading.at > STALE_READING_MS) return
         val i = reading.instruction
         if (i == null) {
+            if (test) testWaiting(app)
             if (missLogged.add(app)) {
                 val seen = reading.sample.joinToString(" | ").take(MISS_SAMPLE_CHARS)
                 TripLog.add(ctx, "🛣️ ${app.label} na frente sem manobra lida (navegação parada ou texto não reconhecido): $seen")
@@ -130,13 +153,29 @@ class NextStreetPhoto(
             TripLog.add(ctx, "🛣️ ${app.label}: ${i.describe()} · lido pelo ${reading.source?.label ?: "texto"}")
         }
         instruction = i
-        if (shownKey == k && messageUntil == 0L) view?.update(i.label)
+        if (shownKey == k && messageUntil == 0L) view?.update(labelOf(i))
         val photo = lastPhoto
         if (shownKey == null && k != dismissedKey && lastPhotoKey == k && photo != null) {
-            ensureView()?.showPhoto(photo.bitmap, i.label, photo.credit, photo.satellite)
+            ensureView()?.showPhoto(photo.bitmap, labelOf(i), photo.credit, photo.satellite)
             shownKey = k
         }
         maybeFetch(now)
+    }
+
+    /**
+     * Teste com o app de navegação na frente e a manobra ainda não lida: aviso no quadro (sem rota aberta, a
+     * navegação não tem manobra para ler), para o motorista saber que o MApp está olhando.
+     */
+    private fun testWaiting(app: NavApp) {
+        // Manobra lida há pouco: a foto dela some sozinha (tick) se a próxima não vier.
+        if (key != null || dismissedKey == WAITING_KEY) return
+        val now = System.currentTimeMillis()
+        lastSeenAt = now
+        if (shownKey == WAITING_KEY && now < messageUntil - WAITING_REFRESH_MS) return
+        if (shownKey != null && shownKey != WAITING_KEY) return
+        ensureView()?.showMessage("🧪 Teste · ${app.label} na frente", "Abra uma rota: a próxima manobra ainda não foi lida") ?: return
+        shownKey = WAITING_KEY
+        messageUntil = now + NextStreet.MESSAGE_MS
     }
 
     private fun onFix(f: MoveFix) {
@@ -153,62 +192,106 @@ class NextStreetPhoto(
         maybeFetch(System.currentTimeMillis())
     }
 
-    /** Pede a foto da manobra atual: uma vez, perto da curva, com posição e rumo frescos. */
+    /**
+     * Pede a foto da manobra atual: uma vez, perto da curva, com posição e rumo frescos. No teste, assim que a
+     * manobra é lida ([NextStreet.testByName]).
+     */
     private fun maybeFetch(now: Long) {
         val i = instruction ?: return
         val k = key ?: return
-        if (tried || k == dismissedKey || !NextStreet.wantsPhoto(i)) return
-        val f = fix?.takeIf { now - it.at <= NextStreet.FIX_MAX_AGE_MS } ?: return
-        val h = heading?.takeIf { now - headingAt <= HEADING_MAX_AGE_MS } ?: return
+        if (tried || k == dismissedKey) return
+        val f = fix?.takeIf { now - it.at <= NextStreet.FIX_MAX_AGE_MS }
+        val h = heading?.takeIf { now - headingAt <= HEADING_MAX_AGE_MS }
+        if (test && NextStreet.testByName(i, f != null, h != null)) {
+            tried = true
+            val here = f?.point ?: startPoint ?: location.lastKnown
+            job = scope.launch { fetchByName(i, k, here) }
+            return
+        }
+        if (!NextStreet.wantsPhoto(i)) return
+        if (f == null || h == null) return
         val meters = i.meters ?: return
         tried = true
-        job = scope.launch {
-            // Sem o lado (leitura pela imagem: a seta é desenho), o rumo da rua nova vem do Geocoder.
-            val streetPoint = if (i.turn.degrees == null) {
-                GeocodingRepository.get(ctx).geocode(i.street, near = NextStreet.destination(f.point, h, meters.toDouble()))
-            } else {
-                null
+        job = scope.launch { fetchPlanned(i, k, f, h, meters) }
+    }
+
+    /** A regra de verdade: esquina estimada pelo GPS + rumo do carro ([NextStreet.plan]). */
+    private suspend fun fetchPlanned(i: NavInstruction, k: String, f: MoveFix, h: Double, meters: Int) {
+        // Sem o lado (leitura pela imagem: a seta é desenho), o rumo da rua nova vem do Geocoder.
+        val streetPoint = if (i.turn.degrees == null) {
+            GeocodingRepository.get(ctx).geocode(i.street, near = NextStreet.destination(f.point, h, meters.toDouble()))
+        } else {
+            null
+        }
+        val shot = NextStreet.plan(f.point, h, i, streetPoint) ?: return
+        val result = StreetViewPhotos.loadNextStreet(ctx, shot)
+        show(i, k, result, shot.turnPoint, if (shot.ahead) " · esquina de frente" else "")
+    }
+
+    /** Teste parado: a rua da instrução pelo nome, perto de [here], com a foto da rua do jeito do Card. */
+    private suspend fun fetchByName(i: NavInstruction, k: String, here: GeoPoint?) {
+        if (here == null) {
+            note(i, k, "Sem localização para achar a rua")
+            return
+        }
+        val point = GeocodingRepository.get(ctx).geocode(i.street, near = here)
+        if (key != k) return
+        if (point == null) {
+            note(i, k, "Não achei “${i.street}” perto daqui")
+            return
+        }
+        val result = StreetViewPhotos.load(ctx, point)
+        show(i, k, result, point, " · teste parado, rua pelo nome")
+    }
+
+    /** Aviso no quadro no lugar da foto (some em [NextStreet.MESSAGE_MS]). */
+    private fun note(i: NavInstruction, k: String, message: String) {
+        if (key != k) return
+        ensureView()?.showMessage(labelOf(instruction ?: i), message) ?: return
+        shownKey = k
+        messageUntil = System.currentTimeMillis() + NextStreet.MESSAGE_MS
+        TripLog.add(ctx, "📷 Próxima rua ${i.street}: ${message.lowercase()}")
+    }
+
+    /** Mostra a foto; sem Street View ali, o satélite de [satellitePoint]; sem nada, o aviso. */
+    private suspend fun show(i: NavInstruction, k: String, result: StreetViewPhotos.Result, satellitePoint: GeoPoint, suffix: String) {
+        if (key != k) return
+        val label = labelOf(instruction ?: i)
+        when (result) {
+            is StreetViewPhotos.Result.Photo -> {
+                ensureView()?.showPhoto(result.bitmap, label, result.credit, result.satellite) ?: return
+                shownKey = k
+                messageUntil = 0L
+                lastPhoto = result
+                lastPhotoKey = k
+                TripLog.add(ctx, "📷 Próxima rua ${i.street}: foto (${result.credit})$suffix")
             }
-            val shot = NextStreet.plan(f.point, h, i, streetPoint) ?: return@launch
-            val result = StreetViewPhotos.loadNextStreet(ctx, shot)
-            if (key != k) return@launch
-            val label = instruction?.label ?: i.label
-            when (result) {
-                is StreetViewPhotos.Result.Photo -> {
-                    ensureView()?.showPhoto(result.bitmap, label, result.credit, result.satellite) ?: return@launch
+            is StreetViewPhotos.Result.Missing -> {
+                // Sem Street View aqui (rua de terra, em geral): o satélite da esquina mostra a rua de cima.
+                val satellite = if (!result.retry) {
+                    StreetViewPhotos.load(
+                        ctx,
+                        RouteStop("", StopKind.DROPOFF, i.street, satellitePoint),
+                        PhotoView.SATELLITE,
+                        SatelliteShot.forAspect(4.0 / 3.0),
+                    ) as? StreetViewPhotos.Result.Photo
+                } else {
+                    null
+                }
+                if (key != k) return
+                if (satellite != null) {
+                    val photo = satellite.copy(credit = SATELLITE_CREDIT)
+                    ensureView()?.showPhoto(photo.bitmap, labelOf(instruction ?: i), photo.credit, whole = true) ?: return
                     shownKey = k
                     messageUntil = 0L
-                    lastPhoto = result
+                    lastPhoto = photo
                     lastPhotoKey = k
-                    TripLog.add(ctx, "📷 Próxima rua ${i.street}: foto (${result.credit})${if (shot.ahead) " · esquina de frente" else ""}")
-                }
-                is StreetViewPhotos.Result.Missing -> {
-                    // Sem Street View aqui (rua de terra, em geral): o satélite da esquina mostra a rua de cima.
-                    val satellite = if (!result.retry) {
-                        StreetViewPhotos.load(
-                            ctx,
-                            RouteStop("", StopKind.DROPOFF, i.street, shot.turnPoint),
-                            PhotoView.SATELLITE,
-                            SatelliteShot.forAspect(4.0 / 3.0),
-                        ) as? StreetViewPhotos.Result.Photo
-                    } else {
-                        null
-                    }
-                    if (key != k) return@launch
-                    if (satellite != null) {
-                        val photo = satellite.copy(credit = SATELLITE_CREDIT)
-                        ensureView()?.showPhoto(photo.bitmap, instruction?.label ?: label, photo.credit, whole = true) ?: return@launch
-                        shownKey = k
-                        messageUntil = 0L
-                        lastPhoto = photo
-                        lastPhotoKey = k
-                        TripLog.add(ctx, "📷 Próxima rua ${i.street}: sem foto da rua, satélite no lugar")
-                    } else {
-                        ensureView()?.showMessage(label, result.message) ?: return@launch
-                        shownKey = k
-                        messageUntil = System.currentTimeMillis() + NextStreet.MESSAGE_MS
-                        TripLog.add(ctx, "📷 Próxima rua ${i.street}: ${result.message.lowercase()}")
-                    }
+                    TripLog.add(ctx, "📷 Próxima rua ${i.street}: sem foto da rua, satélite no lugar$suffix")
+                } else {
+                    ensureView()?.showMessage(label, result.message) ?: return
+                    shownKey = k
+                    messageUntil = System.currentTimeMillis() + NextStreet.MESSAGE_MS
+                    TripLog.add(ctx, "📷 Próxima rua ${i.street}: ${result.message.lowercase()}$suffix")
                 }
             }
         }
@@ -271,5 +354,14 @@ class NextStreetPhoto(
         const val ANCHOR_MAX_AGE_MS = 20_000L
         const val MISS_SAMPLE_CHARS = 300
         const val SATELLITE_CREDIT = "Sem foto da rua aqui · vista de satélite"
+
+        /** Teste: leitura guardada mais velha que isto é de antes do teste. */
+        const val STALE_READING_MS = 5_000L
+
+        /** Teste: quadro "manobra ainda não lida" (não é manobra). */
+        const val WAITING_KEY = "teste:esperando"
+
+        /** Teste: o aviso de espera é renovado perto de sumir, enquanto a navegação segue na frente. */
+        const val WAITING_REFRESH_MS = 1_500L
     }
 }

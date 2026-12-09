@@ -40,6 +40,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,12 +65,16 @@ import br.com.mapp.core.status.PhoneSetup
 import br.com.mapp.core.status.ReaderCheck
 import br.com.mapp.core.status.ReaderProblem
 import br.com.mapp.finance.BackTopBar
+import br.com.mapp.maps.LocationProvider
 import br.com.mapp.overlay.CopilotAutoStart
 import br.com.mapp.overlay.NavLinkActivity
 import br.com.mapp.overlay.NavRelay
+import br.com.mapp.overlay.NextStreetTester
 import br.com.mapp.overlay.OverlayPrefs
 import br.com.mapp.overlay.OverlayService
 import br.com.mapp.reader.ReaderStatus
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * **Ajustes** (tarefa 14, 08/12/2026): tudo o que saiu da tela inicial para ela ficar só com o "Hoje" —
@@ -404,6 +409,7 @@ private fun NextStreetCard() {
     var size by remember { mutableStateOf(OverlayPrefs.nextStreetSize(ctx)) }
     val hasKey = remember { OverlayPrefs.streetViewKey(ctx) != null }
     val reading by NavTurns.reading.collectAsState()
+    val testUntil by NextStreetTester.until.collectAsState()
     GlassCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -459,11 +465,89 @@ private fun NextStreetCard() {
                     color = MappColors.TextDim,
                 )
             }
+        }
+        if (on || testUntil > 0L) {
             reading?.let { r ->
                 Spacer(Modifier.height(4.dp))
                 Text(nextStreetStatus(r), style = MaterialTheme.typography.bodySmall, color = MappColors.TextDim)
             }
         }
+        Spacer(Modifier.height(10.dp))
+        NextStreetTestRow(testUntil)
+    }
+}
+
+/**
+ * **Teste** da foto da próxima rua (pedido do dono, 09/12/2026; `overlay/NextStreetTester`): por 5 min o MApp lê
+ * o Google Maps sem copiloto nem jornada e a foto aparece assim que a manobra é lida, sem precisar andar. O botão
+ * pega a posição (com o MApp aberto o GPS responde), liga o teste e abre o Google Maps.
+ */
+@Composable
+private fun NextStreetTestRow(until: Long) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var starting by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(until) {
+        while (until > 0L) {
+            now = System.currentTimeMillis()
+            if (now >= until) break
+            delay(1_000L)
+        }
+    }
+    val left = NavTurns.testLeft(now, until)
+    if (left == null) {
+        OutlinedButton(
+            enabled = !starting,
+            onClick = {
+                starting = true
+                problem = null
+                scope.launch {
+                    val here = LocationProvider.get(ctx).current(timeoutMs = 4_000L, precise = true)
+                    val why = NextStreetTester.start(ctx, here)
+                    now = System.currentTimeMillis()
+                    starting = false
+                    problem = why ?: openNavApp(ctx, NavApp.GOOGLE_MAPS)
+                }
+            },
+        ) { Text(if (starting) "Pegando a localização…" else "Testar com o Google Maps") }
+        Text(
+            "Por ${NavTurns.TEST_MS / 60_000} min o MApp lê a tela do Google Maps mesmo sem copiloto e sem jornada, e a " +
+                "foto aparece assim que a próxima manobra for lida — não precisa andar (parado, mostra a rua da " +
+                "instrução pelo nome, perto de você). Funciona também com o Waze.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MappColors.TextDim,
+        )
+    } else {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Teste ligado · faltam $left", style = MaterialTheme.typography.titleSmall, color = MappColors.Green)
+                Text(
+                    "Abra uma rota no Google Maps: a foto aparece no canto de cima, à direita (com 🧪). Volte aqui " +
+                        "para ver a última leitura; o que aconteceu também fica no Registro.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MappColors.TextDim,
+                )
+            }
+            TextButton(onClick = { NextStreetTester.stop(ctx) }) { Text("Parar") }
+        }
+        TextButton(onClick = { problem = openNavApp(ctx, NavApp.GOOGLE_MAPS) }) { Text("Abrir o Google Maps") }
+    }
+    problem?.let {
+        IconText("⚠️ $it", style = MaterialTheme.typography.bodySmall, color = MappColors.Warn)
+    }
+}
+
+/** Abre o app de navegação [app]; devolve o problema (não instalado) ou null. */
+private fun openNavApp(ctx: Context, app: NavApp): String? {
+    val intent = ctx.packageManager.getLaunchIntentForPackage(app.packageName)
+        ?: return "${app.label} não está instalado. O teste continua: abra o Waze com uma rota."
+    return try {
+        ctx.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        null
+    } catch (e: Exception) {
+        "Não consegui abrir o ${app.label}: abra ele à mão."
     }
 }
 
