@@ -8,6 +8,8 @@ import br.com.mapp.core.copilot.RideOnline
 import br.com.mapp.core.heat.HeatPeriod
 import br.com.mapp.core.heat.HeatPoints
 import br.com.mapp.core.heat.HeatSpot
+import br.com.mapp.core.heat.MyPlaces
+import br.com.mapp.core.heat.PlaceKind
 import br.com.mapp.core.heat.SuggestResult
 import br.com.mapp.core.heat.ZoneAsk
 import br.com.mapp.core.heat.ZoneSuggest
@@ -17,6 +19,7 @@ import br.com.mapp.core.model.ZoneType
 import br.com.mapp.core.nav.NavHold
 import br.com.mapp.maps.GeocodingRepository
 import br.com.mapp.maps.LocationProvider
+import br.com.mapp.maps.PinStore
 import br.com.mapp.reader.OfferAccessibilityService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -37,9 +40,11 @@ import kotlinx.coroutines.withContext
  *   [ZoneAsk.AFTER_RIDE_DELAY_MS] depois (a tela de avaliação da Uber passa primeiro).
  *
  * A zona vem do histórico de ofertas do próprio aparelho (`core/heat/ZoneSuggest`): este horário dos
- * últimos 30 dias, senão o dia todo; fora de zona perigosa desenhada. Já estando numa zona quente, não
- * pergunta. **Ir** abre a rota no app de navegação escolhido (Waze ou Google Maps). Nada sai do celular
- * além do que o Geocoder do sistema já faz (nome do bairro).
+ * últimos 30 dias, senão o dia todo; fora de zona perigosa desenhada. As **zonas de alta demanda
+ * desenhadas e os pins 📍 de demanda** do motorista também entram (pedido do dono, 09/12/2026): se um
+ * deles estiver mais perto que a zona do mapa de calor, é ele o sugerido. Já estando numa zona quente (ou
+ * numa zona/pin dele), não pergunta. **Ir** abre a rota no app de navegação escolhido (Waze ou Google
+ * Maps). Nada sai do celular além do que o Geocoder do sistema já faz (nome do bairro).
  *
  * Roda dentro do copiloto (`OverlayService`), na main thread; a conta da grade vai para
  * [Dispatchers.Default]. [host] = janela atual do MApp; [ridesOpen] = corridas abertas no
@@ -132,14 +137,16 @@ class ZoneSuggestions(
             }
             val now = System.currentTimeMillis()
             val records = MappApp.repos.offers.between(HeatPeriod.DAYS_30.from(now), now).first()
-            val danger = MappApp.repos.zones.all().first().filter { it.type == ZoneType.DANGER }.map { it.polygon }
+            val zones = MappApp.repos.zones.all().first()
+            val danger = zones.filter { it.type == ZoneType.DANGER }.map { it.polygon }
+            val mine = MyPlaces.of(zones, PinStore.pins(ctx).value)
             val result = withContext(Dispatchers.Default) {
                 val points = records.mapNotNull { HeatPoints.of(it.evaluated, it.accepted, HeatSpot.PICKUP) }
-                ZoneSuggest.suggest(points, here, now, avoid = danger)
+                ZoneSuggest.suggest(points, here, now, avoid = danger, mine = mine)
             }
             when (result) {
-                SuggestResult.AlreadyThere -> TripLog.add(ctx, "🧭 Ir para lá? ($why): você já está numa zona quente")
-                SuggestResult.None -> TripLog.add(ctx, "🧭 Ir para lá? ($why): nenhuma zona quente até ${ZoneSuggest.MAX_KM.toInt()} km")
+                SuggestResult.AlreadyThere -> TripLog.add(ctx, "🧭 Ir para lá? ($why): você já está numa zona quente (ou numa zona/pin seu)")
+                SuggestResult.None -> TripLog.add(ctx, "🧭 Ir para lá? ($why): nenhuma zona quente nem zona/pin seu até ${ZoneSuggest.MAX_KM.toInt()} km")
                 is SuggestResult.Go -> show(reason, why, result.suggestion)
             }
         } catch (e: CancellationException) {
@@ -150,15 +157,27 @@ class ZoneSuggestions(
     }
 
     private suspend fun show(reason: String, why: String, s: ZoneSuggestion) {
-        val name = GeocodingRepository.get(ctx).neighborhood(s.info.target)?.takeIf { it.isNotBlank() }
+        // Zona desenhada com nome: o nome dela; senão o bairro pelo Geocoder.
+        val name = s.info.placeName
+            ?: GeocodingRepository.get(ctx).neighborhood(s.info.target)?.takeIf { it.isNotBlank() }
         // Enquanto procurava, pode ter chegado oferta ou começado corrida.
         if (openRides() > 0 || OfferBus.evaluated.value != null || busy()) return
         val h = host() ?: return
         if (viewHost != h) hostChanged()
         val ask = view ?: GoToZoneAskView(h).also { view = it; viewHost = h }
-        val place = name ?: "a zona quente a ${ZoneSuggest.distance(s.distanceKm)}"
+        val km = ZoneSuggest.distance(s.distanceKm)
+        val place = name ?: when (s.info.kind) {
+            PlaceKind.HEAT -> "a zona quente a $km"
+            PlaceKind.MY_ZONE -> "sua zona a $km"
+            PlaceKind.MY_PIN -> "seu pin a $km"
+        }
+        val source = when (s.info.kind) {
+            PlaceKind.HEAT -> "mapa de calor"
+            PlaceKind.MY_ZONE -> "sua zona"
+            PlaceKind.MY_PIN -> "seu pin"
+        }
         val app = NavRelay.navApp(ctx, null)
-        TripLog.add(ctx, "🧭 Ir para lá? ($why): ${name ?: "zona"} a ${ZoneSuggest.distance(s.distanceKm)}, ${s.info.calls} chamadas")
+        TripLog.add(ctx, "🧭 Ir para lá? ($why): ${name ?: "zona"} ($source) a $km, ${s.info.calls} chamadas")
         ask.ask(reason, place, ZoneSuggest.lines(s.info, s.distanceKm), app.label) { go ->
             if (go == true) {
                 TripLog.add(ctx, "🧭 Indo para ${name ?: "a zona sugerida"} · rota no ${app.label}")

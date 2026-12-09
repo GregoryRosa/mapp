@@ -4,12 +4,18 @@ import br.com.mapp.core.heat.HeatGrid
 import br.com.mapp.core.heat.HeatHours
 import br.com.mapp.core.heat.HeatPlane
 import br.com.mapp.core.heat.HeatPoint
+import br.com.mapp.core.heat.MyPlace
+import br.com.mapp.core.heat.MyPlaces
+import br.com.mapp.core.heat.PlaceKind
 import br.com.mapp.core.heat.SuggestResult
 import br.com.mapp.core.heat.ZoneAsk
 import br.com.mapp.core.heat.ZoneInfo
 import br.com.mapp.core.heat.ZoneSuggest
 import br.com.mapp.core.geo.Geo
 import br.com.mapp.core.model.GeoPoint
+import br.com.mapp.core.model.Zone
+import br.com.mapp.core.model.ZoneType
+import br.com.mapp.core.pin.ZonePin
 import br.com.mapp.core.nav.NavApp
 import br.com.mapp.core.nav.NavHold
 import java.time.ZoneId
@@ -200,5 +206,126 @@ class ZoneSuggestTest {
         assertFalse(ZoneAsk.afterRide(on = true, ridesOpen = 1, offerOnScreen = false))
         assertFalse(ZoneAsk.afterRide(on = true, ridesOpen = 0, offerOnScreen = true))
         assertFalse(ZoneAsk.afterRide(on = false, ridesOpen = 0, offerOnScreen = false))
+    }
+
+    // ---- Minhas zonas e pins de alta demanda (pedido do dono, 09/12/2026) ----
+
+    /** Quadrado de ~[sideKm] centrado em [c]. */
+    private fun square(c: GeoPoint, sideKm: Double = 0.6): List<GeoPoint> {
+        val d = sideKm / 2 / 111.32
+        val e = d / kotlin.math.cos(Math.toRadians(c.lat))
+        return listOf(
+            GeoPoint(c.lat - d, c.lon - e),
+            GeoPoint(c.lat - d, c.lon + e),
+            GeoPoint(c.lat + d, c.lon + e),
+            GeoPoint(c.lat + d, c.lon - e),
+        )
+    }
+
+    private fun pin(p: GeoPoint) = MyPlace(PlaceKind.MY_PIN, p)
+
+    @Test
+    fun myPinCloserThanHeatZoneWins() {
+        val points = cluster(hot, 30)
+        val here = north(hot, 3.0)
+        val myPin = north(hot, 4.2)
+        val result = ZoneSuggest.suggest(points, here, now, tz, mine = listOf(pin(myPin))) as SuggestResult.Go
+        assertEquals(PlaceKind.MY_PIN, result.suggestion.info.kind)
+        assertTrue("distância ${result.suggestion.distanceKm}", result.suggestion.distanceKm in 1.0..1.4)
+        assertEquals(myPin, result.suggestion.info.target)
+        assertNull(result.suggestion.zone)
+    }
+
+    @Test
+    fun heatZoneCloserThanMyPinWins() {
+        val points = cluster(hot, 30)
+        val here = north(hot, 2.0)
+        val result = ZoneSuggest.suggest(points, here, now, tz, mine = listOf(pin(north(hot, 5.5)))) as SuggestResult.Go
+        assertEquals(PlaceKind.HEAT, result.suggestion.info.kind)
+        assertTrue(Geo.haversineKm(result.suggestion.info.target, hot) < 0.6)
+    }
+
+    @Test
+    fun myZoneWorksWithoutHistory() {
+        val c = north(hot, 3.0)
+        val mine = MyPlaces.of(listOf(Zone(name = "Shopping", type = ZoneType.HIGH_DEMAND, polygon = square(c))), emptyList())
+        val result = ZoneSuggest.suggest(emptyList(), hot, now, tz, mine = mine) as SuggestResult.Go
+        val info = result.suggestion.info
+        assertEquals(PlaceKind.MY_ZONE, info.kind)
+        assertEquals("Shopping", info.placeName)
+        assertEquals(0, info.calls)
+        assertTrue(Geo.haversineKm(info.target, c) < 0.05)
+        val lines = ZoneSuggest.lines(info, result.suggestion.distanceKm)
+        assertEquals("⭐ Sua zona de alta demanda", lines[0])
+        assertEquals("📍 3,0 km daqui · sem ofertas registradas ali ainda", lines[1])
+        assertEquals(2, lines.size)
+    }
+
+    @Test
+    fun insideMyZoneOrAtMyPinIsAlreadyThere() {
+        val points = cluster(north(hot, 3.0), 30)
+        val zone = MyPlaces.of(listOf(Zone(name = "", type = ZoneType.HIGH_DEMAND, polygon = square(hot, 1.2))), emptyList())
+        assertEquals(SuggestResult.AlreadyThere, ZoneSuggest.suggest(points, north(hot, 0.4), now, tz, mine = zone))
+        assertEquals(SuggestResult.AlreadyThere, ZoneSuggest.suggest(points, hot, now, tz, mine = listOf(pin(north(hot, 0.3)))))
+    }
+
+    @Test
+    fun myPlaceTooFarOrInDangerIsSkipped() {
+        val far = pin(north(hot, 9.0))
+        assertEquals(SuggestResult.None, ZoneSuggest.suggest(emptyList(), hot, now, tz, mine = listOf(far)))
+        val near = north(hot, 2.0)
+        assertEquals(
+            SuggestResult.None,
+            ZoneSuggest.suggest(emptyList(), hot, now, tz, avoid = listOf(square(near)), mine = listOf(pin(near))),
+        )
+    }
+
+    @Test
+    fun onlyHighDemandZonesAndPinsCount() {
+        val zones = listOf(
+            Zone(name = "Perigo", type = ZoneType.DANGER, polygon = square(hot)),
+            Zone(name = "Posto", type = ZoneType.CUSTOM, polygon = square(hot)),
+            Zone(name = "Centro", type = ZoneType.HIGH_DEMAND, polygon = square(hot)),
+            Zone(name = "Torta", type = ZoneType.HIGH_DEMAND, polygon = listOf(hot, hot)),
+        )
+        val pins = listOf(
+            ZonePin(1, ZoneType.DANGER, hot),
+            ZonePin(2, ZoneType.HIGH_DEMAND, north(hot, 1.0)),
+            ZonePin(3, ZoneType.CUSTOM, hot),
+        )
+        val mine = MyPlaces.of(zones, pins)
+        assertEquals(listOf(PlaceKind.MY_ZONE, PlaceKind.MY_PIN), mine.map { it.kind })
+        assertEquals("Centro", mine[0].name)
+        assertEquals(north(hot, 1.0), mine[1].target)
+    }
+
+    @Test
+    fun zoneCenterStaysInside() {
+        val c = MyPlaces.center(square(hot))
+        assertTrue(Geo.haversineKm(c, hot) < 0.01)
+        // Zona em "U": o centroide cai no vão, a rota vai para a borda.
+        val d = 0.005
+        val u = listOf(
+            GeoPoint(hot.lat, hot.lon), GeoPoint(hot.lat, hot.lon + 3 * d),
+            GeoPoint(hot.lat + 3 * d, hot.lon + 3 * d), GeoPoint(hot.lat + 3 * d, hot.lon + 2 * d),
+            GeoPoint(hot.lat + d, hot.lon + 2 * d), GeoPoint(hot.lat + d, hot.lon + d),
+            GeoPoint(hot.lat + 3 * d, hot.lon + d), GeoPoint(hot.lat + 3 * d, hot.lon),
+        )
+        val uc = MyPlaces.center(u)
+        assertTrue(u.contains(uc) || Geo.contains(u, uc))
+    }
+
+    @Test
+    fun myPinShowsTheCallsAroundIt() {
+        val myPin = north(hot, 0.1)
+        val info = ZoneSuggest.placeInfo(cluster(hot, 12) + cluster(north(hot, 3.0), 10), pin(myPin), now, tz)
+        assertEquals(12, info.calls)
+        assertEquals(3, info.accepted)
+        assertEquals(HeatHours(17, 20), info.hours)
+        assertEquals("UberX", info.topCategory)
+        assertEquals(2.2, info.perKm!!, 1e-9)
+        val lines = ZoneSuggest.lines(info, 1.0)
+        assertEquals("⭐ Seu pin de alta demanda", lines[0])
+        assertEquals("📍 1,0 km daqui · 12 chamadas das 17h–20h, últimos 30 dias", lines[1])
     }
 }

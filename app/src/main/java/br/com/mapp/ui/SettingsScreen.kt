@@ -337,7 +337,8 @@ private fun OfflinePauseRow() {
 
 /**
  * "Ir para lá?" (tarefas 33 e 40, `overlay/ZoneSuggestions`, regras em `core/heat/ZoneSuggest`): a zona
- * quente mais próxima quando parado sem oferta e ao terminar a corrida sem outra na fila.
+ * quente — ou a zona/pin de alta demanda do motorista — mais próxima quando parado sem oferta e ao terminar
+ * a corrida sem outra na fila.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -362,7 +363,8 @@ private fun ZoneAskRow() {
     Text(
         if (minutes > ZoneAsk.OFF) {
             "Online na Uber há $minutes min sem oferta: o MApp pergunta se você quer ir para a zona quente mais " +
-                "perto (pelo mapa de calor deste horário). \"Ir\" abre a rota no app de navegação."
+                "perto (pelo mapa de calor deste horário) ou para a sua zona/pin de alta demanda, o que estiver " +
+                "mais perto. \"Ir\" abre a rota no app de navegação."
         } else {
             "Desligado: o MApp não sugere zona quando você fica parado."
         },
@@ -374,7 +376,7 @@ private fun ZoneAskRow() {
         Column(Modifier.weight(1f)) {
             Text("Sugerir zona ao terminar a corrida", style = MaterialTheme.typography.titleSmall, color = MappColors.Text)
             Text(
-                "Sem outra corrida na fila, pergunta se você quer ir para a zona quente mais perto.",
+                "Sem outra corrida na fila, pergunta se você quer ir para a zona quente ou a sua zona/pin de alta demanda mais perto.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MappColors.TextDim,
             )
