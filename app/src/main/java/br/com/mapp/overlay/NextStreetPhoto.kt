@@ -330,6 +330,12 @@ class NextStreetPhoto(
         if (!enabled()) {
             if (shownKey != null) hideView()
             gpsOn.value = false
+            // Desligada (Ajustes ou *Desativar* no aviso do ritmo das fotos): o pedido em andamento para aqui.
+            if (job?.isActive == true) {
+                job?.cancel()
+                key = null
+                instruction = null
+            }
             return
         }
         if (shownKey != null && (now - lastSeenAt > NextStreet.HIDE_AFTER_MS || (messageUntil > 0L && now > messageUntil))) {
