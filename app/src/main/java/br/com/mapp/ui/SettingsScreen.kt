@@ -53,6 +53,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import br.com.mapp.core.copilot.AutoStart
 import br.com.mapp.core.copilot.OnlineState
+import br.com.mapp.core.geo.PhotoPace
+import br.com.mapp.core.heat.ZoneAsk
 import br.com.mapp.core.nav.NavApp
 import br.com.mapp.core.nav.NavHold
 import br.com.mapp.core.nav.NavLinkState
@@ -60,7 +62,6 @@ import br.com.mapp.core.nav.NavReading
 import br.com.mapp.core.nav.NavTurns
 import br.com.mapp.core.nav.NextStreetSize
 import br.com.mapp.core.shift.OfflinePause
-import br.com.mapp.core.heat.ZoneAsk
 import br.com.mapp.core.status.PhoneSetup
 import br.com.mapp.core.status.ReaderCheck
 import br.com.mapp.core.status.ReaderProblem
@@ -72,6 +73,7 @@ import br.com.mapp.overlay.NavRelay
 import br.com.mapp.overlay.NextStreetTester
 import br.com.mapp.overlay.OverlayPrefs
 import br.com.mapp.overlay.OverlayService
+import br.com.mapp.overlay.PhotoAlert
 import br.com.mapp.reader.ReaderStatus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -471,6 +473,19 @@ private fun NextStreetCard(refresh: Int) {
                     "Cada foto conta no limite de fotos da rua do mês, o mesmo das fotos do Card. Só com o copiloto ligado.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MappColors.TextDim,
+                )
+                // Ritmo do mês (pedido do dono, 11/12/2026): a mesma estimativa do pop-up que pergunta se mantém.
+                val pace = remember(refresh) { PhotoAlert.forecasts(ctx) }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (pace.isEmpty()) {
+                        "Ritmo do mês: ainda poucas fotos para estimar quando acaba."
+                    } else {
+                        "Ritmo do mês:\n" + pace.joinToString("\n") { PhotoPace.line(it) } +
+                            "\nSe for acabar antes do fim do mês, o MApp pergunta (uma vez por dia) se você quer manter esta foto."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (pace.any { it.beforeMonthEnd }) MappColors.Warn else MappColors.TextDim,
                 )
             }
         }
