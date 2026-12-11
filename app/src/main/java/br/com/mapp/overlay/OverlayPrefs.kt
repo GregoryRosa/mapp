@@ -8,6 +8,7 @@ import br.com.mapp.core.bubble.BubbleStyle
 import br.com.mapp.core.card.CardFilter
 import br.com.mapp.core.card.CardFilters
 import br.com.mapp.core.card.CardLayout
+import br.com.mapp.core.card.ExclusiveLook
 import br.com.mapp.core.geo.PhotoView
 import br.com.mapp.core.heat.ZoneAsk
 import br.com.mapp.core.geo.StreetViewBudget
@@ -38,6 +39,9 @@ object OverlayPrefs {
     const val KEY_GREAT_SOUND_URI = "great_sound_uri"
     const val KEY_STOP_SOUND = "stop_sound"
     const val KEY_STOP_SOUND_URI = "stop_sound_uri"
+    const val KEY_EXCLUSIVE_SOUND = "exclusive_sound"
+    const val KEY_EXCLUSIVE_SOUND_URI = "exclusive_sound_uri"
+    const val KEY_EXCLUSIVE_LOOK = "exclusive_look"
     const val KEY_GOAL_MARK = "goal_mark"
     const val KEY_FIXED_GOAL_MARK = "fixed_goal_mark"
     const val KEY_BUBBLE_STYLE = "bubble_style"
@@ -266,6 +270,31 @@ object OverlayPrefs {
 
     fun setStopSoundUri(context: Context, uri: Uri?) {
         of(context).edit().putString(KEY_STOP_SOUND_URI, uri?.toString()).apply()
+    }
+
+    /**
+     * Aviso de corrida exclusiva (selo "Exclusivo" da Uber); padrão: [OfferSounds.EXCLUSIVE_DEFAULT].
+     * [GreatSound.OFF] = aviso desligado.
+     */
+    fun exclusiveSound(context: Context): GreatSound =
+        of(context).getString(KEY_EXCLUSIVE_SOUND, null)?.let { GreatSound.fromId(it) } ?: OfferSounds.EXCLUSIVE_DEFAULT
+
+    fun setExclusiveSound(context: Context, sound: GreatSound) {
+        of(context).edit().putString(KEY_EXCLUSIVE_SOUND, sound.id).apply()
+    }
+
+    /** Som do celular escolhido para o aviso de corrida exclusiva (null = padrão de notificação). */
+    fun exclusiveSoundUri(context: Context): Uri? = of(context).getString(KEY_EXCLUSIVE_SOUND_URI, null)?.let(Uri::parse)
+
+    fun setExclusiveSoundUri(context: Context, uri: Uri?) {
+        of(context).edit().putString(KEY_EXCLUSIVE_SOUND_URI, uri?.toString()).apply()
+    }
+
+    /** Cores da corrida exclusiva no Card (borda e fundo; Card → Card de corridas → *Corrida exclusiva*). */
+    fun exclusiveLook(context: Context): ExclusiveLook = ExclusiveLook.decode(of(context).getString(KEY_EXCLUSIVE_LOOK, null))
+
+    fun setExclusiveLook(context: Context, look: ExclusiveLook) {
+        of(context).edit().putString(KEY_EXCLUSIVE_LOOK, look.encode()).apply()
     }
 
     /** Última meta do dia comemorada com o som de dinheiro (`DayGoal.mark`). */

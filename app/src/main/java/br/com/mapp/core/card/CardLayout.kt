@@ -1,5 +1,6 @@
 package br.com.mapp.core.card
 
+import br.com.mapp.core.accept.RideRates
 import br.com.mapp.core.engine.OfferEvaluator
 import br.com.mapp.core.media.MediaLayout
 import br.com.mapp.core.model.EvaluatedOffer
@@ -21,7 +22,13 @@ enum class CardMetric(val id: String, val label: String) {
     PER_MIN("per_min", "R$/Min"),
     NET_PROFIT("net", "Lucro (R$)"),
     NET_PER_HOUR("net_hour", "Lucro/Hora"),
-    NET_PERCENT("net_pct", "Lucro %");
+    NET_PERCENT("net_pct", "Lucro %"),
+
+    /**
+     * Tag "Exclusivo" (pedido do dono, 10/12/2026): aparece no lugar escolhido só quando a corrida tem o
+     * selo da Uber ([CardValues.isExclusive]); sem o selo o lugar fica vazio.
+     */
+    EXCLUSIVE("exclusive", "Tag Exclusivo");
 
     companion object {
         fun fromId(id: String): CardMetric? = entries.firstOrNull { it.id == id }
@@ -220,6 +227,7 @@ object CardValues {
             CardMetric.NET_PROFIT -> "Lucro " + (m.netProfit?.let { money(it) } ?: "—")
             CardMetric.NET_PER_HOUR -> "Lucro " + (netPerHour(o)?.let { "R$ " + num(it, 0) + "/h" } ?: "—")
             CardMetric.NET_PERCENT -> "Lucro " + (netPercent(o)?.let { num(it, 0) + "%" } ?: "—")
+            CardMetric.EXCLUSIVE -> exclusiveText(o)
         }
     }
 
@@ -240,6 +248,7 @@ object CardValues {
             CardMetric.NET_PROFIT -> m.netProfit?.let { num(it, 2) } ?: "—"
             CardMetric.NET_PER_HOUR -> netPerHour(o)?.let { num(it, 0) } ?: "—"
             CardMetric.NET_PERCENT -> netPercent(o)?.let { num(it, 0) + "%" } ?: "—"
+            CardMetric.EXCLUSIVE -> exclusiveText(o)
         }
     }
 
@@ -292,7 +301,7 @@ object CardValues {
             CardMetric.NET_PROFIT -> range(m.netProfit, profile?.minProfit, profile?.goodProfit) ?: sign(m.netProfit)
             CardMetric.NET_PER_HOUR -> sign(netPerHour(o))
             CardMetric.NET_PERCENT -> sign(netPercent(o))
-            CardMetric.TOTAL_TIME, CardMetric.TOTAL_KM, CardMetric.PER_MIN -> null
+            CardMetric.TOTAL_TIME, CardMetric.TOTAL_KM, CardMetric.PER_MIN, CardMetric.EXCLUSIVE -> null
         }
     }
 
@@ -337,6 +346,18 @@ object CardValues {
     }
 
     private const val STOP_TEXT = "Parada no caminho"
+
+    /** Texto da tag de corrida exclusiva. */
+    const val EXCLUSIVE_TAG = "Exclusivo"
+
+    /**
+     * Corrida exclusiva: o cartão da oferta tem o selo "Exclusivo" (a Uber mandou a solicitação só para
+     * você — é a que conta na taxa de aceitação). Mesma leitura da taxa ([RideRates.isExclusive]).
+     */
+    fun isExclusive(o: EvaluatedOffer): Boolean = RideRates.isExclusive(o.raw.rawText)
+
+    /** "Exclusivo" com o selo; vazio sem ele (a tag não aparece). */
+    private fun exclusiveText(o: EvaluatedOffer): String = if (isExclusive(o)) EXCLUSIVE_TAG else ""
 
     private fun legKm(leg: OfferEvaluator.Leg): String {
         val km = leg.km ?: return "— km"

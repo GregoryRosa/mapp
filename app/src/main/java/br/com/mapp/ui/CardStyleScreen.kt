@@ -93,6 +93,7 @@ import br.com.mapp.core.card.CardFilters
 import br.com.mapp.core.card.CardLayout
 import br.com.mapp.core.card.CardLine
 import br.com.mapp.core.card.CardMetric
+import br.com.mapp.core.card.ExclusiveLook
 import br.com.mapp.core.engine.OfferEvaluator
 import br.com.mapp.core.geo.PhotoView
 import br.com.mapp.core.geo.StreetView
@@ -190,6 +191,7 @@ private fun OfferCardTab() {
     val mediaBounds = remember { mutableStateMapOf<MediaBlock, Rect>() }
     var mediaTray by remember { mutableStateOf(Rect.Zero) }
     var photoView by remember { mutableStateOf(OverlayPrefs.photoView(ctx)) }
+    var look by remember { mutableStateOf(OverlayPrefs.exclusiveLook(ctx)) }
     var rootOffset by remember { mutableStateOf(Offset.Zero) }
     val ctl = remember { DragController() }
 
@@ -250,7 +252,7 @@ private fun OfferCardTab() {
                 AndroidView(
                     factory = { header.view },
                     modifier = Modifier.width(300.dp).clip(RoundedCornerShape(14.dp)),
-                    update = { header.bind(offer, profile, layout, CardFilters.matching(filters, offer)) },
+                    update = { header.bind(offer, profile, layout, CardFilters.matching(filters, offer), look) },
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     CARD_SAMPLES.forEachIndexed { i, (label, _) ->
@@ -293,6 +295,12 @@ private fun OfferCardTab() {
 
                 GreatSoundCard()
                 StopSoundCard()
+                ExclusiveCard(look) {
+                    look = it
+                    OverlayPrefs.setExclusiveLook(ctx, it)
+                    sample = EXCLUSIVE_SAMPLE // a prévia mostra a corrida exclusiva
+                }
+                ExclusiveSoundCard()
                 StreetViewCard(photoView) { photoView = it }
                 MediaLayoutCard(
                     title = "Mapa e fotos",
@@ -536,12 +544,14 @@ private fun Modifier.dragSource(ctl: DragController, item: Any, label: String, f
 private const val CARD_MEDIA_WIDTH_DP = 276
 private const val NOTICE_MEDIA_WIDTH_DP = 310
 
-/** Ofertas de exemplo para a prévia (avaliadas com o perfil e os custos atuais). */
-/** Corridas de exemplo das prévias do Card (abas Card de corridas e Filtros). */
+/**
+ * Corridas de exemplo das prévias do Card (abas Card de corridas e Filtros), avaliadas com o perfil e os
+ * custos atuais. A 1ª é **exclusiva** (selo "Exclusivo" da Uber): mostra a tag e as cores da exclusiva.
+ */
 internal val CARD_SAMPLES = listOf(
-    "Curta" to RawOffer(
+    "Exclusiva" to RawOffer(
         Platform.UBER, 8.43, tripKm = 2.7, tripMin = 5, pickupKm = 1.6, pickupMin = 4, passengerRating = 4.92,
-        pickupAddress = "Rua Augusta, 1200", dropoffAddress = "Av. Paulista, 900",
+        pickupAddress = "Rua Augusta, 1200", dropoffAddress = "Av. Paulista, 900", rawText = "UberX Exclusivo",
     ),
     "Média" to RawOffer(
         Platform.NINETY_NINE, 21.90, tripKm = 9.5, tripMin = 22, pickupKm = 2.1, pickupMin = 6, passengerRating = 4.85,
@@ -568,6 +578,76 @@ private fun GreatSoundCard() {
         initialUri = OverlayPrefs.greatSoundUri(ctx),
         saveSound = { OverlayPrefs.setGreatSound(ctx, it) },
         saveUri = { OverlayPrefs.setGreatSoundUri(ctx, it) },
+    )
+}
+
+/** Posição da corrida exclusiva em [CARD_SAMPLES]. */
+private const val EXCLUSIVE_SAMPLE = 0
+
+/**
+ * **Corrida exclusiva** (pedido do dono, 10/12/2026): cores do Card quando a oferta tem o selo "Exclusivo"
+ * da Uber — a solicitação foi só para você e conta na taxa de aceitação. Borda: faixa em volta do Card
+ * (também a cor da tag "Exclusivo"). Fundo: no lugar do semáforo (ele continua no selo ✓ / ! / ✕).
+ */
+@Composable
+private fun ExclusiveCard(look: ExclusiveLook, onChange: (ExclusiveLook) -> Unit) {
+    GlassSurface(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Corrida exclusiva", fontWeight = FontWeight.SemiBold)
+            Text(
+                "Quando a oferta tem o selo \"Exclusivo\" da Uber (a corrida foi só para você e conta na taxa de aceitação). " +
+                    "Para ver a tag no Card, coloque o item \"Tag Exclusivo\" numa das linhas abaixo.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text("Cor da borda", fontWeight = FontWeight.SemiBold)
+            Text("Faixa em volta do Card. É também a cor da tag.", style = MaterialTheme.typography.bodySmall)
+            ColorChoice(
+                selected = look.border,
+                noneLabel = "Sem borda",
+                onSelect = { onChange(look.copy(border = it)) },
+            )
+            Text("Cor do fundo", fontWeight = FontWeight.SemiBold)
+            Text(
+                "No lugar da cor do semáforo; o semáforo continua no selo ✓ / ! / ✕ do Card. " +
+                    "\"Semáforo\" deixa o fundo como nas outras corridas.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            ColorChoice(
+                selected = look.background,
+                noneLabel = "Semáforo",
+                onSelect = { onChange(look.copy(background = it)) },
+            )
+        }
+    }
+}
+
+/** Opção "sem cor" ([noneLabel]) + as cores de [ExclusiveLook.COLORS]. */
+@Composable
+private fun ColorChoice(selected: Int?, noneLabel: String, onSelect: (Int?) -> Unit) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        FilterChip(selected = selected == null, onClick = { onSelect(null) }, label = { Text(noneLabel) })
+        ExclusiveLook.COLORS.forEach { c ->
+            ColorSwatch(c, selected = c == selected) { onSelect(c) }
+        }
+    }
+}
+
+/** Aviso de corrida exclusiva: um som próprio. "Sem som" desliga. */
+@Composable
+private fun ExclusiveSoundCard() {
+    val ctx = LocalContext.current
+    SoundCard(
+        title = "Aviso de corrida exclusiva",
+        hint = "Toca quando a oferta tem o selo \"Exclusivo\", antes da voz — recusar uma exclusiva baixa a taxa de aceitação. " +
+            "Corrida ótima toca o som de corrida ótima e corrida com parada toca o aviso de parada no lugar deste. " +
+            "\"Sem som\" desliga o aviso.",
+        initialSound = OverlayPrefs.exclusiveSound(ctx),
+        initialUri = OverlayPrefs.exclusiveSoundUri(ctx),
+        saveSound = { OverlayPrefs.setExclusiveSound(ctx, it) },
+        saveUri = { OverlayPrefs.setExclusiveSoundUri(ctx, it) },
     )
 }
 

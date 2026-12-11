@@ -450,7 +450,7 @@ private fun ColorDot(color: Int) {
 }
 
 @Composable
-private fun ColorSwatch(color: Int, selected: Boolean, onClick: () -> Unit) {
+internal fun ColorSwatch(color: Int, selected: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
             .size(40.dp)

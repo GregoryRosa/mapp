@@ -232,4 +232,13 @@ class CardFilterTest {
         assertEquals(listOf(filtro), CardFrame.colors(filtro, withStop = false, stopColor = roxo))
         assertEquals(listOf(filtro, roxo), CardFrame.colors(filtro, withStop = true, stopColor = roxo))
     }
+
+    @Test
+    fun `borda da exclusiva fica entre o filtro e o roxo da parada`() {
+        val roxo = 0xFF7B1FA2.toInt()
+        val filtro = 0xFFE53935.toInt()
+        val azul = 0xFF2979FF.toInt()
+        assertEquals(listOf(azul), CardFrame.colors(null, withStop = false, stopColor = roxo, exclusive = azul))
+        assertEquals(listOf(filtro, azul, roxo), CardFrame.colors(filtro, withStop = true, stopColor = roxo, exclusive = azul))
+    }
 }

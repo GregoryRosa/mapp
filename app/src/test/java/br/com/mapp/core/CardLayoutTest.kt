@@ -14,6 +14,7 @@ import br.com.mapp.core.card.CardMetric.PRICE
 import br.com.mapp.core.card.CardMetric.RATING
 import br.com.mapp.core.card.CardMetric.TOTAL_TIME
 import br.com.mapp.core.card.CardValues
+import br.com.mapp.core.card.ExclusiveLook
 import br.com.mapp.core.engine.OfferEvaluator
 import br.com.mapp.core.model.FilterProfile
 import br.com.mapp.core.model.Platform
@@ -264,5 +265,43 @@ class CardLayoutTest {
         assertEquals(listOf("Parada no caminho"), CardValues.addressRows(withStop, listOf(AddressItem.DISTANCE))[1].cells.map { it.text })
         // Sem endereço lido.
         assertEquals("Endereço não lido", CardValues.addressRows(OfferEvaluator.evaluate(raw.copy(dropoffAddress = null), FilterProfile(), VehicleCostConfig()), items)[1].cells[0].text)
+    }
+
+    @Test
+    fun `tag Exclusivo vai para qualquer linha, salva e so aparece com o selo`() {
+        val l = def.place(CardMetric.EXCLUSIVE, CardLine.BOTTOM, 3)
+        assertEquals(listOf(PER_KM, PER_HOUR, NET_PROFIT, CardMetric.EXCLUSIVE), l.bottom)
+        assertEquals(l, CardLayout.decode(l.encode()))
+        val top = def.place(CardMetric.EXCLUSIVE, CardLine.TOP, 1)
+        assertEquals(listOf(PRICE, CardMetric.EXCLUSIVE, RATING), top.top)
+
+        val raw = RawOffer(Platform.UBER, 12.0, tripKm = 4.0, tripMin = 10, pickupKm = 1.0, pickupMin = 3)
+        val exclusive = OfferEvaluator.evaluate(raw.copy(rawText = "UberX Exclusivo R$ 12,00"), FilterProfile(), VehicleCostConfig())
+        val common = OfferEvaluator.evaluate(raw.copy(rawText = "UberX R$ 12,00"), FilterProfile(), VehicleCostConfig())
+        assertEquals(true, CardValues.isExclusive(exclusive))
+        assertEquals(false, CardValues.isExclusive(common))
+        assertEquals("Exclusivo", CardValues.full(CardMetric.EXCLUSIVE, exclusive))
+        assertEquals("Exclusivo", CardValues.compact(CardMetric.EXCLUSIVE, exclusive))
+        assertEquals("", CardValues.full(CardMetric.EXCLUSIVE, common))
+        // Sem cor de semáforo: não muda a corrida ótima.
+        assertNull(CardValues.tone(CardMetric.EXCLUSIVE, exclusive, FilterProfile()))
+    }
+
+    @Test
+    fun `cores da exclusiva salvam e leem`() {
+        val def = ExclusiveLook.DEFAULT
+        assertEquals(ExclusiveLook.DEFAULT_BORDER, def.border)
+        assertNull(def.background)
+        assertEquals(def, ExclusiveLook.decode(def.encode()))
+        val custom = ExclusiveLook(border = null, background = 0xFF7B1FA2.toInt())
+        assertEquals(custom, ExclusiveLook.decode(custom.encode()))
+        // Sem borda, a tag fica no azul padrão.
+        assertEquals(ExclusiveLook.DEFAULT_BORDER, custom.tagColor)
+        assertEquals(0xFFFFD600.toInt(), ExclusiveLook(border = 0xFFFFD600.toInt()).tagColor)
+        // Texto estranho volta ao padrão.
+        assertEquals(def, ExclusiveLook.decode(null))
+        assertEquals(def, ExclusiveLook.decode("lixo"))
+        assertEquals(ExclusiveLook.DEFAULT_BORDER, ExclusiveLook.COLORS.first())
+        assertEquals(ExclusiveLook.COLORS.distinct(), ExclusiveLook.COLORS)
     }
 }
