@@ -1,6 +1,9 @@
 package br.com.mapp.overlay
 
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
@@ -12,6 +15,7 @@ import android.text.TextUtils
 import android.text.style.AbsoluteSizeSpan
 import android.text.style.BackgroundColorSpan
 import android.text.style.ForegroundColorSpan
+import android.text.style.ReplacementSpan
 import android.text.style.StyleSpan
 import android.util.TypedValue
 import android.view.Gravity
@@ -27,6 +31,7 @@ import br.com.mapp.core.card.CardFrame
 import br.com.mapp.core.card.CardLayout
 import br.com.mapp.core.card.CardMetric
 import br.com.mapp.core.card.CardValues
+import br.com.mapp.core.card.ExclusiveLook
 import br.com.mapp.core.card.SignalMark
 import br.com.mapp.core.model.EvaluatedOffer
 import br.com.mapp.core.model.FilterProfile
@@ -42,7 +47,9 @@ import br.com.mapp.maps.MapViews
  * [trailing] = botões à direita da linha de cima (minimizar/fechar).
  * Usado pelo [OfferCardView] e pela prévia da tela de estilo.
  *
- * O fundo é **sempre** o semáforo (tarefa 8); filtro que pinta e parada viram a **borda** ([frame]).
+ * O fundo é o semáforo (tarefa 8); filtro que pinta, corrida exclusiva e parada viram a **borda** ([frame]).
+ * Corrida exclusiva ([CardValues.isExclusive]) pode ter fundo próprio ([ExclusiveLook.background]) — o
+ * semáforo continua no selo ✓ / ! / ✕ — e a tag "Exclusivo" no lugar escolhido ([CardMetric.EXCLUSIVE]).
  * [ownFrame] = o próprio cabeçalho desenha a borda (prévias, que mostram só ele); no Card de verdade o
  * [OfferCardView] desenha a borda em volta do Card inteiro.
  */
@@ -112,16 +119,26 @@ class CardHeaderView(
 
     /**
      * [filters] = filtros do usuário que casaram com a oferta, na ordem da lista (`CardFilters.matching`):
-     * o 1º que pinta dá a cor da borda; todos aparecem como etiqueta.
+     * o 1º que pinta dá a cor da borda; todos aparecem como etiqueta. [look] = cores da corrida exclusiva
+     * (padrão: as salvas em Card → Card de corridas).
      */
-    fun bind(o: EvaluatedOffer, profile: FilterProfile?, layout: CardLayout, filters: List<CardFilter> = emptyList()) {
-        // Fundo sempre no semáforo (tarefa 8): a decisão se vê de relance, igual em toda corrida. O filtro
-        // que pinta e a parada (roxo) vão para a borda — `frame`.
+    fun bind(
+        o: EvaluatedOffer,
+        profile: FilterProfile?,
+        layout: CardLayout,
+        filters: List<CardFilter> = emptyList(),
+        look: ExclusiveLook = OverlayPrefs.exclusiveLook(context),
+    ) {
+        // Fundo no semáforo (tarefa 8): a decisão se vê de relance, igual em toda corrida. O filtro que pinta,
+        // a exclusiva e a parada (roxo) vão para a borda — `frame`. Exclusiva com fundo escolhido: a cor dela
+        // no fundo, e o semáforo fica no selo.
+        val exclusive = CardValues.isExclusive(o)
         val withStop = RideRoute.stopCount(o.raw) > 0
-        frameColors = CardFrame.colors(CardFilters.paintColor(filters), withStop, STOP_PURPLE)
-        val darkText = o.signal == Signal.YELLOW
+        frameColors = CardFrame.colors(CardFilters.paintColor(filters), withStop, STOP_PURPLE, look.border.takeIf { exclusive })
+        val background = look.background?.takeIf { exclusive }
+        val darkText = background?.let { CardFilters.darkText(it) } ?: (o.signal == Signal.YELLOW)
         val fg = if (darkText) DARK_TEXT else WHITE
-        view.background = ColorDrawable(signalColor(o.signal))
+        view.background = ColorDrawable(background ?: signalColor(o.signal))
         if (ownFrame) view.foreground = frame(dp(14).toFloat())
         trailing.forEach { it.setTextColor(fg) }
         bindBadge(o.signal, fg, layout.topFont / 100f)
@@ -137,7 +154,7 @@ class CardHeaderView(
         platformChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f * ts)
         topText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f * ts)
         topText.setTextColor(fg)
-        topText.text = topLine(o, profile, layout.top, ts)
+        topText.text = topLine(o, profile, layout.top, ts, exclusive, look.tagColor, fg)
 
         bottomRow.removeAllViews()
         bottomRow.visibility = if (layout.bottom.isEmpty()) View.GONE else View.VISIBLE
@@ -147,7 +164,12 @@ class CardHeaderView(
             else -> 24f
         }
         layout.bottom.forEach { metric ->
-            bottomRow.addView(cell(metric, o, profile, fg, valueSp, bs), LinearLayout.LayoutParams(0, WRAP, 1f))
+            val v = if (metric == CardMetric.EXCLUSIVE) {
+                tagCell(exclusive, look.tagColor, fg, valueSp, bs)
+            } else {
+                cell(metric, o, profile, fg, valueSp, bs)
+            }
+            bottomRow.addView(v, LinearLayout.LayoutParams(0, WRAP, 1f))
         }
 
         addressBox.removeAllViews()
@@ -272,12 +294,35 @@ class CardHeaderView(
         }
     }
 
-    /** "R$ 29,20 · 1h00m · ★ 4,20" — valor maior; item vermelho pelo perfil ganha fundo branco. */
-    private fun topLine(o: EvaluatedOffer, profile: FilterProfile?, metrics: List<CardMetric>, scale: Float): CharSequence {
+    /**
+     * "R$ 29,20 · 1h00m · ★ 4,20" — valor maior; item vermelho pelo perfil ganha fundo branco. A tag
+     * "Exclusivo" entra como etiqueta arredondada no lugar dela, só em corrida exclusiva (sem ela, some).
+     */
+    private fun topLine(
+        o: EvaluatedOffer,
+        profile: FilterProfile?,
+        metrics: List<CardMetric>,
+        scale: Float,
+        exclusive: Boolean,
+        tagColor: Int,
+        fg: Int,
+    ): CharSequence {
         val sb = SpannableStringBuilder()
-        metrics.forEachIndexed { i, metric ->
-            if (i > 0) sb.append("  ·  ")
+        val shown = metrics.filter { it != CardMetric.EXCLUSIVE || exclusive }
+        shown.forEachIndexed { i, metric ->
+            if (i > 0) {
+                val nextToTag = metric == CardMetric.EXCLUSIVE || shown[i - 1] == CardMetric.EXCLUSIVE
+                sb.append(if (nextToTag) "  " else "  ·  ")
+            }
             val start = sb.length
+            if (metric == CardMetric.EXCLUSIVE) {
+                sb.append(CardValues.EXCLUSIVE_TAG)
+                sb.setSpan(
+                    TagSpan(tagColor, tagText(tagColor), fg, dp(8).toFloat(), dp(6).toFloat(), dp(2).toFloat(), dp(1).toFloat()),
+                    start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                )
+                return@forEachIndexed
+            }
             sb.append(CardValues.full(metric, o))
             val end = sb.length
             if (metric == CardMetric.PRICE) sb.setSpan(AbsoluteSizeSpan(Math.round(19 * scale), true), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
@@ -289,6 +334,51 @@ class CardHeaderView(
         }
         return sb
     }
+
+    /**
+     * Tag "Exclusivo" na linha dos números grandes: ocupa o espaço onde foi colocada e fica vazia (o espaço
+     * continua lá, para os números não mudarem de lugar) quando a corrida não é exclusiva.
+     */
+    private fun tagCell(exclusive: Boolean, tagColor: Int, fg: Int, valueSp: Float, scale: Float): View {
+        // Rótulo em branco: mantém a tag na altura dos números das outras colunas.
+        val label = TextView(context).apply {
+            text = " "
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f * scale)
+            maxLines = 1
+        }
+        val maxSp = Math.round(13 * scale).coerceAtLeast(9)
+        val pill = TextView(context).apply {
+            text = CardValues.EXCLUSIVE_TAG
+            contentDescription = "Corrida exclusiva"
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            maxLines = 1
+            includeFontPadding = false
+            setTextColor(tagText(tagColor))
+            setPadding(dp(4), 0, dp(4), 0)
+            setAutoSizeTextTypeUniformWithConfiguration(8, maxSp, 1, TypedValue.COMPLEX_UNIT_SP)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(tagColor)
+                setStroke(dp(1), fg)
+            }
+            visibility = if (exclusive) View.VISIBLE else View.INVISIBLE
+        }
+        val valueRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(pill, LinearLayout.LayoutParams(MATCH, dp(Math.round(22 * scale))))
+        }
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 0, dp(4), 0)
+            addView(label)
+            addView(valueRow, LinearLayout.LayoutParams(MATCH, dp(valueSp.toInt() + 6)))
+        }
+    }
+
+    /** Texto da tag: escuro em cor clara (amarelo, branco), branco no resto. */
+    private fun tagText(color: Int): Int = if (CardFilters.darkText(color)) DARK_TEXT else WHITE
 
     private fun cell(metric: CardMetric, o: EvaluatedOffer, profile: FilterProfile?, fg: Int, valueSp: Float, scale: Float): View {
         val tone = CardValues.tone(metric, o, profile)
@@ -332,6 +422,54 @@ class CardHeaderView(
     }
 
     private fun dp(v: Int): Int = (v * density).toInt()
+
+    /**
+     * Etiqueta arredondada dentro do texto da linha de cima ("Exclusivo"): letra 80% da linha, em negrito,
+     * fundo [bg] com borda [stroke], centralizada na altura da linha (não muda a altura dela).
+     */
+    private class TagSpan(
+        private val bg: Int,
+        private val fg: Int,
+        private val stroke: Int,
+        private val radius: Float,
+        private val padH: Float,
+        private val padV: Float,
+        private val strokeW: Float,
+    ) : ReplacementSpan() {
+        private fun tagPaint(base: Paint) = Paint(base).apply {
+            typeface = Typeface.DEFAULT_BOLD
+            textSize = base.textSize * 0.8f
+        }
+
+        override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int {
+            fm?.let { paint.getFontMetricsInt(it) }
+            return Math.round(tagPaint(paint).measureText(text, start, end) + 2 * padH)
+        }
+
+        override fun draw(
+            canvas: Canvas,
+            text: CharSequence,
+            start: Int,
+            end: Int,
+            x: Float,
+            top: Int,
+            y: Int,
+            bottom: Int,
+            paint: Paint,
+        ) {
+            val p = tagPaint(paint)
+            val width = p.measureText(text, start, end) + 2 * padH
+            val center = y + (paint.ascent() + paint.descent()) / 2f
+            val baseline = center - (p.ascent() + p.descent()) / 2f
+            val rect = RectF(x, baseline + p.ascent() - padV, x + width, baseline + p.descent() + padV)
+            val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bg; style = Paint.Style.FILL }
+            canvas.drawRoundRect(rect, radius, radius, fill)
+            val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = stroke; style = Paint.Style.STROKE; strokeWidth = strokeW }
+            canvas.drawRoundRect(rect, radius, radius, line)
+            p.color = fg
+            canvas.drawText(text, start, end, x + padH, baseline, p)
+        }
+    }
 
     companion object {
         private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT

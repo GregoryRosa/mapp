@@ -50,6 +50,12 @@ class GreatSoundPlayer(context: Context) {
         phoneUri: Uri? = OverlayPrefs.stopSoundUri(app),
     ): Long = play(sound, phoneUri)
 
+    /** Aviso de corrida exclusiva (selo "Exclusivo" da Uber; som escolhido na tela do Card). */
+    fun playExclusive(
+        sound: GreatSound = OverlayPrefs.exclusiveSound(app),
+        phoneUri: Uri? = OverlayPrefs.exclusiveSoundUri(app),
+    ): Long = play(sound, phoneUri)
+
     /** Som de dinheiro da meta do dia batida. */
     fun playCash(): Long {
         stop()

@@ -23,4 +23,32 @@ class OfferSoundsTest {
         assertNull(OfferSounds.pick(hasStops = false, allGreen = false, stopSound = GreatSound.DOUBLE_BEEP))
         assertEquals(GreatSound.DOUBLE_BEEP, OfferSounds.STOP_DEFAULT)
     }
+
+    @Test fun exclusiva_toca_o_aviso_dela_quando_nao_e_otima_nem_tem_parada() {
+        val rise = GreatSound.RISE
+        assertEquals(
+            OfferSound.EXCLUSIVE,
+            OfferSounds.pick(hasStops = false, allGreen = false, stopSound = GreatSound.DOUBLE_BEEP, exclusive = true, exclusiveSound = rise),
+        )
+        // Corrida ótima já é para aceitar: toca o som de ótima. Parada: o aviso de parada.
+        assertEquals(
+            OfferSound.GREAT,
+            OfferSounds.pick(hasStops = false, allGreen = true, stopSound = GreatSound.DOUBLE_BEEP, exclusive = true, exclusiveSound = rise),
+        )
+        assertEquals(
+            OfferSound.STOP,
+            OfferSounds.pick(hasStops = true, allGreen = false, stopSound = GreatSound.DOUBLE_BEEP, exclusive = true, exclusiveSound = rise),
+        )
+        // Parada com o aviso desligado: volta para o de exclusiva.
+        assertEquals(
+            OfferSound.EXCLUSIVE,
+            OfferSounds.pick(hasStops = true, allGreen = false, stopSound = GreatSound.OFF, exclusive = true, exclusiveSound = rise),
+        )
+    }
+
+    @Test fun aviso_de_exclusiva_desligado_ou_corrida_comum_nao_toca() {
+        assertNull(OfferSounds.pick(hasStops = false, allGreen = false, stopSound = GreatSound.DOUBLE_BEEP, exclusive = true, exclusiveSound = GreatSound.OFF))
+        assertNull(OfferSounds.pick(hasStops = false, allGreen = false, stopSound = GreatSound.DOUBLE_BEEP, exclusive = false, exclusiveSound = GreatSound.RISE))
+        assertEquals(GreatSound.RISE, OfferSounds.EXCLUSIVE_DEFAULT)
+    }
 }

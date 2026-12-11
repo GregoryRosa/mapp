@@ -122,6 +122,9 @@ class OverlayService : LifecycleService() {
     private var greatKey: OfferKey? = null
     /** Oferta que já tocou o aviso de parada (uma vez por oferta). */
     private var stopAlertKey: OfferKey? = null
+
+    /** Oferta que já tocou o aviso de corrida exclusiva (o selo pode ser lido num quadro seguinte). */
+    private var exclusiveKey: OfferKey? = null
     private var card: OfferCardView? = null
     private var bubble: QuickBubbleView? = null
     private var notice: NoticeView? = null
@@ -1422,6 +1425,12 @@ class OverlayService : LifecycleService() {
         return greatSound?.playStop() ?: 0L
     }
 
+    /** Aviso de corrida exclusiva (selo "Exclusivo" da Uber; som escolhido na tela do Card). */
+    private fun playExclusive(key: OfferKey): Long {
+        exclusiveKey = key
+        return greatSound?.playExclusive() ?: 0L
+    }
+
     /**
      * Grava no histórico de ofertas se a corrida foi aceita (aba "Aceitas hoje") e manda a notificação
      * da corrida aceita (rota + mapa) — ou a tira, quando a corrida é desmarcada.
@@ -1596,16 +1605,20 @@ class OverlayService : LifecycleService() {
         val great = CardValues.allGreen(offer, activeProfile, OverlayPrefs.cardLayout(this))
         val hasStops = RideRoute.stopCount(offer.raw) > 0
         val stopSound = OverlayPrefs.stopSound(this)
+        // Corrida exclusiva (selo "Exclusivo" da Uber): aviso próprio, se a corrida não for ótima nem tiver parada.
+        val exclusive = CardValues.isExclusive(offer)
+        val exclusiveSound = OverlayPrefs.exclusiveSound(this)
         // Filtros do Card (Card → Filtros) que casam e têm "falar o nome".
         val spokenFilters = CardFilters.spoken(CardFilters.matching(OverlayPrefs.cardFilters(this), offer))
         if (key != shownKey) {
             shownKey = key
             announcedZones = alertZones
             announcedFilters = spokenFilters.toSet()
-            // Um som antes da voz: aviso de parada (se ligado) ou, tudo verde, som de corrida ótima.
-            val soundMs = when (OfferSounds.pick(hasStops, great, stopSound)) {
+            // Um som antes da voz: aviso de parada (se ligado), tudo verde = som de corrida ótima ou aviso de exclusiva.
+            val soundMs = when (OfferSounds.pick(hasStops, great, stopSound, exclusive, exclusiveSound)) {
                 OfferSound.STOP -> playStopAlert(key)
                 OfferSound.GREAT -> playGreat(key)
+                OfferSound.EXCLUSIVE -> playExclusive(key)
                 null -> 0L
             }
             voice?.announce(offer, soundMs, spokenFilters)
@@ -1622,10 +1635,11 @@ class OverlayService : LifecycleService() {
                 announcedZones = announcedZones + alertZones
                 voice?.announceZones(fresh.toList())
             }
-            // Oferta completada depois (outro quadro leu a parada, o tempo ou o km).
-            when (OfferSounds.pick(hasStops, great, stopSound)) {
+            // Oferta completada depois (outro quadro leu a parada, o tempo, o km ou o selo "Exclusivo").
+            when (OfferSounds.pick(hasStops, great, stopSound, exclusive, exclusiveSound)) {
                 OfferSound.STOP -> if (stopAlertKey != key) playStopAlert(key)
                 OfferSound.GREAT -> if (greatKey != key) playGreat(key)
+                OfferSound.EXCLUSIVE -> if (exclusiveKey != key) playExclusive(key)
                 null -> Unit
             }
         }
