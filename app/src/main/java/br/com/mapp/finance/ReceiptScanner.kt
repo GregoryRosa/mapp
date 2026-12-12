@@ -95,7 +95,8 @@ object ReceiptScanner {
 
     /**
      * Lê a nota da foto em [uri] (câmera ou galeria): texto (ML Kit) e **QR Code** da mesma foto, no aparelho.
-     * Com o QR e [sefaz] ligado, abre a consulta da nota na SEFAZ ([SefazFetcher]) e usa os valores exatos de lá;
+     * Com o QR e [sefaz] ligado, abre a consulta da nota na SEFAZ ([SefazFetcher]: direta, mais uma tentativa e,
+     * se a SEFAZ cortar a conexão, pelo navegador invisível) e usa os valores exatos de lá;
      * sem a SEFAZ, a foto (com o total do QR, se ele trouxer). [onStage] = o que está fazendo, para a tela.
      */
     suspend fun read(context: Context, uri: Uri, sefaz: Boolean, onStage: (String) -> Unit = {}): Result =
@@ -138,7 +139,7 @@ object ReceiptScanner {
                 !sefaz -> Result.Ok(photo, Lookup.Off(qr))
                 else -> {
                     withContext(Dispatchers.Main) { onStage("Consultando a nota na SEFAZ…") }
-                    when (val found = SefazFetcher.fetch(qr)) {
+                    when (val found = SefazFetcher.fetch(context, qr, onStage)) {
                         is SefazFetcher.Outcome.Found -> Result.Ok(ReceiptReader.fromSefaz(found.page, photo), Lookup.Found(qr))
                         is SefazFetcher.Outcome.Failed -> Result.Ok(photo, Lookup.Failed(qr, found.reason))
                     }
