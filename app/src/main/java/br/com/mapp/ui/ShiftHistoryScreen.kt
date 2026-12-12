@@ -50,10 +50,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import br.com.mapp.MappApp
 import br.com.mapp.core.model.VehicleCostConfig
+import br.com.mapp.core.repo.FinanceEntry
 import br.com.mapp.core.shift.CategoryShare
 import br.com.mapp.core.shift.FixedPlan
 import br.com.mapp.core.shift.PeriodTotals
 import br.com.mapp.core.shift.Shift
+import br.com.mapp.core.shift.ShiftLaunches
 import br.com.mapp.core.shift.ShiftMath
 import br.com.mapp.core.shift.ShiftSummary
 import br.com.mapp.finance.BackTopBar
@@ -100,10 +102,19 @@ fun ShiftHistoryScreen(onBack: () -> Unit) {
     // Custo fixo do dia pago primeiro: as jornadas do dia de trabalho usam a fração do bruto de agora.
     val fill = FixedPlan.fillFor(cost, shifts, openShift, now, zone)
     val dayShare = fill?.let { FixedPlan.dayShare(it, shifts + listOfNotNull(openShift), cost.costPerKm, zone) }
+    // Lançamentos de Financeiro (ganho extra da Uber, ganhos e gastos lançados) entram na jornada do
+    // horário deles ou, fora de todas, na mais perto do mesmo dia de ganhos (ShiftLaunches.assign).
+    val launchesFrom = remember(shifts, openShift) {
+        ((listOfNotNull(openShift) + shifts).minOfOrNull { it.startedAt } ?: now) - LAUNCH_MARGIN_MS
+    }
+    val entries by remember(launchesFrom) { MappApp.repos.finance.entries(launchesFrom, Long.MAX_VALUE) }
+        .collectAsStateWithLifecycle(initialValue = emptyList<FinanceEntry>())
+    val launches = ShiftLaunches.assign(entries, openShift, shifts, now, zone)
     val summaryOf = { s: Shift ->
         val live = dayShare != null && fill != null && FixedPlan.dateOf(s.startedAt, zone) == fill.day
         val shift = if (live && s.costPerKm != null) s.copy(fixedShare = dayShare, fixedPerRide = null) else s
-        ShiftMath.summary(shift, cost.costPerKm, now, if (live) dayShare!! else cost.fixedShare)
+        val base = ShiftMath.summary(shift, cost.costPerKm, now, if (live) dayShare!! else cost.fixedShare)
+        ShiftLaunches.apply(shift, base, launches[s.startedAt].orEmpty(), cost.costPerKm)
     }
     val rows = shifts.map { it to summaryOf(it) }
     val openRow = openShift?.let { it to summaryOf(it) }
@@ -210,6 +221,9 @@ internal suspend fun fillShiftCategories(ctx: Context) {
 
 private const val FILL_DAYS = 62L
 
+/** Lançamentos lidos desde 1 dia antes da jornada mais antiga (o dia de ganhos da Uber começa às 4h). */
+private const val LAUNCH_MARGIN_MS = 86_400_000L
+
 @Composable
 private fun TotalCard(title: String, totals: PeriodTotals, status: String? = null, empty: String = "Sem jornadas no período.") {
     GlassSurface(Modifier.fillMaxWidth()) {
@@ -261,12 +275,7 @@ private fun periodSummary(t: PeriodTotals): ShiftSummary = ShiftSummary(
 )
 
 /** O que entra além das corridas das jornadas (para conferir com o "M"); null = nada a mais. */
-private fun periodNote(t: PeriodTotals): String? = buildList {
-    if (t.manualIncome > 0.005) add("Ganho inclui ${ShiftMath.money(t.manualIncome)} de ganho extra/lançado")
-    if (t.expenses > 0.005) {
-        add("Custo = carro ${ShiftMath.money(t.carCost)} + gastos lançados ${ShiftMath.money(t.expenses)}")
-    }
-}.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+private fun periodNote(t: PeriodTotals): String? = ShiftLaunches.note(t.manualIncome, t.carCost, t.expenses)
 
 @Composable
 private fun ShiftRow(shift: Shift, s: ShiftSummary, zone: ZoneId, onDelete: () -> Unit) {
@@ -293,6 +302,9 @@ private fun ShiftRow(shift: Shift, s: ShiftSummary, zone: ZoneId, onDelete: () -
                     Stat("Fim", endText, Modifier.weight(2f))
                 }
                 SummaryBlock(s)
+                ShiftLaunches.note(s)?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 TextButton(onClick = onDelete) { Text("Apagar jornada") }
             } else {
                 Text(
