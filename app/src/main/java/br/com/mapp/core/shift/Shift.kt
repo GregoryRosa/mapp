@@ -325,6 +325,10 @@ data class ShiftSummary(
     val pendingTrips: Int = 0,
     /** Parte do [cost] que é custo fixo (% do valor das corridas finalizadas). */
     val fixedCost: Double = 0.0,
+    /** Parte do [revenue] que veio de lançamentos de Financeiro (ganho extra da Uber, ganhos lançados). */
+    val launchedIncome: Double = 0.0,
+    /** Parte do [cost] que veio de gastos lançados em Financeiro ([ShiftLaunches]). */
+    val launchedExpenses: Double = 0.0,
 )
 
 object ShiftMath {
@@ -428,6 +432,8 @@ object ShiftMath {
             categories = cats,
             pendingTrips = list.sumOf { it.pendingTrips },
             fixedCost = list.sumOf { it.fixedCost },
+            launchedIncome = list.sumOf { it.launchedIncome },
+            launchedExpenses = list.sumOf { it.launchedExpenses },
         )
     }
 
