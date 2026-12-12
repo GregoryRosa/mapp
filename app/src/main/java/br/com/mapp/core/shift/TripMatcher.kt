@@ -39,7 +39,10 @@ import br.com.mapp.core.model.TripStage
  * - **fim não lido**: outro passageiro na tela, ou a tela inicial "Procurando viagens" → as corridas
  *   abertas antes dele terminaram. Quem embarcou finaliza; quem não embarcou finaliza se já passou
  *   tempo para a corrida inteira (¾ do previsto), senão foi cancelada. Tela inicial menos de
- *   [settleMs] depois do aceite não fecha nada (pode ser só a transição da Uber).
+ *   [settleMs] depois do aceite não fecha nada (pode ser só a transição da Uber). O tempo conta até a
+ *   **1ª leitura** da tela inicial, não até a confirmação [IDLE_CONFIRM_MS] depois (registro de
+ *   07/12/2026: busca de R$ 9,19 cancelada, tela inicial vista 6 min depois do aceite e confirmada aos
+ *   9 min — os 3 min da espera passaram do ¾ e a cancelada entrou como finalizada).
  *
  * Proteções da corrida aceita na fila:
  * - **embarque cedo demais** ("Destino de <nome>" menos da metade da busca prevista depois da oferta)
@@ -346,7 +349,11 @@ class TripMatcher<K : Any>(
         finishAt[slot] = now
         if (done == null) {
             if (late != null) owed.remove(late)
-            return Result(null, newRide = false, lateFinish = late != null)
+            // A mesma tela de fim relida logo depois de fechar a corrida (a Uber alterna "Como foi a
+            // viagem?" com a tela de fundo): não é corrida sem aceite lido. Registro de 07/12/2026: depois
+            // de cada fim vinha "Corrida finalizada, mas não vi o aceite", parecendo corrida em dobro.
+            val repeat = prev != null && now - prev <= SWAP_MS
+            return Result(null, newRide = false, lateFinish = late != null || repeat)
         }
         // Relógio da corrida: desde que ela abriu ou desde a última tela de fim (o que veio depois) —
         // tela de fim repetida logo em seguida não pode ser de uma corrida que mal começou.
@@ -404,7 +411,9 @@ class TripMatcher<K : Any>(
         var cancelled = false
         var waiting = false
         for (r in riders.toList().filter { samePlatform(platform, it.platform) }) {
-            val end = ending(r, now, wait = true, settle = settle)
+            // A corrida acabou no máximo quando a tela inicial apareceu pela 1ª vez: a espera da
+            // confirmação não pode contar como tempo de corrida.
+            val end = ending(r, now, wait = true, settle = settle, endedBy = since)
             if (end != Ending.WAIT && !confirmed) {
                 waiting = true
                 continue
@@ -616,12 +625,15 @@ class TripMatcher<K : Any>(
         while (gone.size > MAX_GONE) gone.removeFirst()
     }
 
-    /** Corrida aberta que saiu da tela: terminou ou foi cancelada? */
-    private fun ending(r: Rider, now: Long, wait: Boolean, settle: Long = settleMs): Ending {
+    /**
+     * Corrida aberta que saiu da tela: terminou ou foi cancelada? [endedBy] = quando ela já tinha saído
+     * da tela com certeza (1ª leitura da tela inicial); o ¾ do previsto é medido até aí.
+     */
+    private fun ending(r: Rider, now: Long, wait: Boolean, settle: Long = settleMs, endedBy: Long = now): Ending {
         if (r.started || r.finishSeen) return Ending.FINISHED
         val elapsed = now - r.since
         if (wait && elapsed < settle) return Ending.WAIT
-        return if (likelyOver(r, now)) Ending.FINISHED else Ending.CANCELLED
+        return if (likelyOver(r, endedBy.coerceIn(r.since, now))) Ending.FINISHED else Ending.CANCELLED
     }
 
     /** Já passou tempo para a corrida inteira (¾ do previsto)? */
