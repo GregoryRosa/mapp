@@ -5,6 +5,8 @@ import br.com.mapp.core.receipt.NfceProblem
 import br.com.mapp.core.receipt.NfceQrs
 import br.com.mapp.core.receipt.ReceiptCategory
 import br.com.mapp.core.receipt.ReceiptReader
+import br.com.mapp.core.receipt.SefazFailure
+import br.com.mapp.core.receipt.SefazFallback
 import br.com.mapp.core.receipt.TotalSource
 import java.time.LocalDateTime
 import org.junit.Assert.assertEquals
@@ -206,5 +208,64 @@ class NfceTest {
         assertNotNull(NfcePages.number("1.234,56"))
         assertEquals(1234.56, NfcePages.number("1.234,56")!!, 0.001)
         assertEquals(39.041, NfcePages.number("39,041")!!, 0.0001)
+    }
+
+    // Plano B da consulta (12/12/2026): "o site da SEFAZ não abriu (Connection reset)".
+    @Test
+    fun `queda da conexao tenta de novo e pelo navegador`() {
+        assertTrue(SefazFallback.retry(SefazFailure.CONNECTION))
+        assertTrue(SefazFallback.browser(SefazFailure.CONNECTION))
+        assertTrue(SefazFallback.retry(SefazFailure.TIMEOUT))
+        assertTrue(SefazFallback.browser(SefazFailure.TIMEOUT))
+        // Página que o MApp não lê pode ser a verificação do firewall: só o navegador ajuda.
+        assertFalse(SefazFallback.retry(SefazFailure.UNKNOWN_PAGE))
+        assertTrue(SefazFallback.browser(SefazFailure.UNKNOWN_PAGE))
+        // Sem internet, captcha, nota não encontrada ou em contingência: nada muda tentando de novo.
+        for (f in listOf(SefazFailure.NO_INTERNET, SefazFailure.CAPTCHA, SefazFailure.NOT_FOUND, SefazFailure.OFFLINE_PENDING)) {
+            assertFalse(SefazFallback.retry(f))
+            assertFalse(SefazFallback.browser(f))
+        }
+    }
+
+    @Test
+    fun `pagina sem produtos vira o motivo certo`() {
+        assertEquals(SefazFailure.CAPTCHA, SefazFallback.of(NfceProblem.CAPTCHA, offline = true))
+        assertEquals(SefazFailure.OFFLINE_PENDING, SefazFallback.of(NfceProblem.NOT_FOUND, offline = true))
+        assertEquals(SefazFailure.NOT_FOUND, SefazFallback.of(NfceProblem.NOT_FOUND, offline = false))
+        assertEquals(SefazFailure.UNKNOWN_PAGE, SefazFallback.of(null, offline = false))
+        assertEquals(SefazFailure.UNKNOWN_PAGE, SefazFallback.of(NfceProblem.UNKNOWN, offline = false))
+    }
+
+    @Test
+    fun `motivos da consulta em portugues`() {
+        assertEquals(
+            "o site da SEFAZ não abriu (Connection reset)",
+            SefazFallback.message(SefazFailure.CONNECTION, "RS", "Connection reset"),
+        )
+        assertEquals(
+            "o site da SEFAZ não abriu nem pelo navegador (net::ERR_CONNECTION_RESET)",
+            SefazFallback.message(SefazFailure.CONNECTION, "RS", "net::ERR_CONNECTION_RESET", browser = true),
+        )
+        assertEquals("a SEFAZ RS pediu a verificação de \"não sou um robô\"", SefazFallback.message(SefazFailure.CAPTCHA, "RS"))
+        assertEquals(
+            "a página da SEFAZ veio num formato que o MApp ainda não lê",
+            SefazFallback.message(SefazFailure.UNKNOWN_PAGE, null),
+        )
+        assertEquals(
+            "a SEFAZ demorou demais para responder, nem pelo navegador",
+            SefazFallback.message(SefazFailure.TIMEOUT, "SP", browser = true),
+        )
+    }
+
+    @Test
+    fun `html devolvido pela WebView volta a ser texto`() {
+        val raw = "\"<html lang=\\\"pt-BR\\\">\\u003Cb>Valor a pagar R$:\\n25,35</b>\\t\\\\ \\/</html>\""
+        assertEquals("<html lang=\"pt-BR\"><b>Valor a pagar R$:\n25,35</b>\t\\ /</html>", SefazFallback.jsString(raw))
+        assertEquals("", SefazFallback.jsString("\"\""))
+        assertNull(SefazFallback.jsString("null"))
+        assertNull(SefazFallback.jsString(null))
+        assertNull(SefazFallback.jsString("42"))
+        // Escape de unicode quebrado fica como veio, sem travar.
+        assertEquals("u12", SefazFallback.jsString("\"\\u12\""))
     }
 }

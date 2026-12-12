@@ -1,10 +1,12 @@
 package br.com.mapp.finance
 
+import android.content.Context
 import br.com.mapp.core.receipt.NfcePage
 import br.com.mapp.core.receipt.NfcePages
-import br.com.mapp.core.receipt.NfceProblem
 import br.com.mapp.core.receipt.NfceQr
 import br.com.mapp.core.receipt.NfceQrs
+import br.com.mapp.core.receipt.SefazFailure
+import br.com.mapp.core.receipt.SefazFallback
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -13,12 +15,17 @@ import java.net.URL
 import java.net.UnknownHostException
 import java.nio.charset.Charset
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /**
  * Abre o **link do QR Code da NFC-e** na consulta da SEFAZ do estado e lê a nota (`core/receipt/NfcePages`).
  * Só vai o link do próprio QR (chave de acesso da nota, da loja) — nenhum dado do motorista nem das corridas
  * (CLAUDE.md, regra 4). Segue redirecionamentos e a página interna (a do RS leva ao portal da SVRS).
+ *
+ * **Plano B** (`core/receipt/SefazFallback`, correção de 12/12/2026): queda ou demora da conexão direta → mais
+ * uma tentativa; se a SEFAZ continuar cortando a conexão ("Connection reset" do firewall) ou mostrar uma página
+ * que o MApp não lê, a consulta vai pelo **navegador invisível** ([SefazWebView]).
  */
 object SefazFetcher {
 
@@ -33,10 +40,34 @@ object SefazFetcher {
 
     sealed class Outcome {
         class Found(val page: NfcePage) : Outcome()
-        class Failed(val reason: String) : Outcome()
+        class Failed(val reason: String, val failure: SefazFailure) : Outcome()
     }
 
-    suspend fun fetch(qr: NfceQr): Outcome = withContext(Dispatchers.IO) {
+    /**
+     * Consulta a nota do [qr]: conexão direta (com mais uma tentativa se cair ou demorar) e, se não der, pelo
+     * navegador invisível. [onStage] = o que está fazendo, para a tela (chamado na thread principal).
+     */
+    suspend fun fetch(context: Context, qr: NfceQr, onStage: (String) -> Unit = {}): Outcome {
+        var outcome = direct(qr)
+        if (outcome is Outcome.Failed && SefazFallback.retry(outcome.failure)) {
+            delay(SefazFallback.RETRY_DELAY_MS)
+            outcome = direct(qr)
+        }
+        if (outcome !is Outcome.Failed || !SefazFallback.browser(outcome.failure)) return outcome
+        withContext(Dispatchers.Main) { onStage("Consultando a SEFAZ pelo navegador…") }
+        val browser = SefazWebView.fetch(context, qr) ?: return outcome
+        // Página desconhecida na conexão direta e queda no navegador: o motivo da página explica melhor.
+        if (browser is Outcome.Failed && outcome.failure == SefazFailure.UNKNOWN_PAGE && SefazFallback.retry(browser.failure)) {
+            return outcome
+        }
+        return browser
+    }
+
+    /** Link do QR com "|" e espaço codificados como o navegador faz. */
+    internal fun encoded(url: String): String = url.replace("|", "%7C").replace(" ", "%20")
+
+    /** Uma consulta pela conexão direta do app. */
+    private suspend fun direct(qr: NfceQr): Outcome = withContext(Dispatchers.IO) {
         var url = NfceQrs.httpsUrl(qr.url)
         val cookies = LinkedHashMap<String, String>()
         var last: NfcePage? = null
@@ -44,33 +75,28 @@ object SefazFetcher {
             val html = try {
                 get(url, cookies)
             } catch (e: SocketTimeoutException) {
-                return@withContext Outcome.Failed("a SEFAZ demorou demais para responder")
+                return@withContext failed(SefazFailure.TIMEOUT, qr)
             } catch (e: UnknownHostException) {
-                return@withContext Outcome.Failed("sem internet para consultar a SEFAZ")
+                return@withContext failed(SefazFailure.NO_INTERNET, qr)
             } catch (e: IOException) {
-                return@withContext Outcome.Failed("o site da SEFAZ não abriu (${e.message ?: "erro de conexão"})")
+                return@withContext failed(SefazFailure.CONNECTION, qr, e.message ?: "erro de conexão")
             }
             val page = NfcePages.parse(html)
             if (page.items.isNotEmpty()) return@withContext Outcome.Found(page)
             last = page
-            url = NfcePages.nextUrl(html, url) ?: return@withContext Outcome.Failed(reason(page, qr))
+            url = NfcePages.nextUrl(html, url) ?: return@withContext failed(SefazFallback.of(page.problem, qr.offline), qr)
         }
-        Outcome.Failed(last?.let { reason(it, qr) } ?: "a SEFAZ não mostrou a nota")
+        failed(SefazFallback.of(last?.problem, qr.offline), qr)
     }
 
-    private fun reason(page: NfcePage, qr: NfceQr): String = when {
-        page.problem == NfceProblem.CAPTCHA -> "a SEFAZ ${qr.state.orEmpty()} pediu a verificação de \"não sou um robô\"".replace("  ", " ")
-        qr.offline -> "a SEFAZ ainda não tem esta nota (foi emitida em contingência; a loja envia em até 24 h)"
-        page.problem == NfceProblem.NOT_FOUND -> "a SEFAZ não encontrou a nota"
-        else -> "a página da SEFAZ ${qr.state.orEmpty()} veio num formato que o MApp ainda não lê".replace("  ", " ")
-    }
+    private fun failed(f: SefazFailure, qr: NfceQr, detail: String? = null) =
+        Outcome.Failed(SefazFallback.message(f, qr.state, detail), f)
 
     /** GET com redirecionamentos feitos à mão (o Android não segue de http para https) e cookies da sessão. */
     private fun get(start: String, cookies: MutableMap<String, String>): String {
         var url = start
         repeat(MAX_REDIRECTS) {
-            // "|" e espaço do link do QR codificados como o navegador faz.
-            val conn = (URL(url.replace("|", "%7C").replace(" ", "%20")).openConnection() as HttpURLConnection).apply {
+            val conn = (URL(encoded(url)).openConnection() as HttpURLConnection).apply {
                 connectTimeout = CONNECT_MS
                 readTimeout = READ_MS
                 instanceFollowRedirects = false
