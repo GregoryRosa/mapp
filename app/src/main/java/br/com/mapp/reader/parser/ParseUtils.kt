@@ -161,6 +161,42 @@ object ParseUtils {
         return f.length <= 25 && keywords.any { f.startsWith(it) }
     }
 
+    // ---------------------------------------------------------------- marcas do cartão de oferta
+
+    // Complemento aceito depois da palavra do botão ("Aceitar viagem"). Qualquer outra coisa ("Selecionar
+    // período", "Aceitar termos") não é o botão do cartão.
+    private val BUTTON_SUFFIXES = listOf("", "viagem", "corrida", "solicitacao", "pedido", "request", "trip")
+    private val ESTIMATE_START = Regex("""^[^\p{L}\d]{0,3}es[tl1]""")
+    // Nota do passageiro com o nº de viagens dele: "4,90 (989)", "*x 4,92(640)", "★ 4,95 (283)".
+    private val RATING_WITH_TRIPS = Regex("""(?<![\d.,])[1-5][.,]\d{2}\s*\(\s*\d{1,6}\s*\)""")
+    private val PICKUP_LABELS = listOf("de distancia", "ate o passageiro", "ate passageiro")
+
+    /**
+     * A linha é o botão do cartão de oferta: só a palavra ("Aceitar", "Selecionar", "Corresponder"), no
+     * máximo com "viagem/corrida". Mais rígido que [isAcceptLine]: outras telas têm "Selecionar…".
+     */
+    fun isOfferButton(line: String, keywords: List<String> = ACCEPT_KEYWORDS): Boolean {
+        val letters = fold(line).filter { it.isLetter() }
+        return keywords.any { kw ->
+            val k = kw.filter { it.isLetter() }
+            letters.startsWith(k) && letters.removePrefix(k) in BUTTON_SUFFIXES
+        }
+    }
+
+    /** Estimativa por km do cartão da Uber ("Est. de R$1,50/km", OCR "Est.deR$1,50/km"). */
+    fun isPerKmEstimate(line: String): Boolean =
+        ESTIMATE_START.containsMatchIn(fold(normalize(line))) && findPerKmRate(listOf(line)) != null
+
+    /** Nota do passageiro seguida do nº de viagens entre parênteses — só aparece no cartão da oferta. */
+    fun hasRatingWithTrips(line: String): Boolean {
+        val t = normalize(line)
+        val money = findMoney(t) // "R$ 4,50 (2)" é valor, não nota
+        return RATING_WITH_TRIPS.findAll(t).any { m -> money.none { it.start <= m.range.last && m.range.first < it.end } }
+    }
+
+    /** Rótulo da busca no cartão ("4 min (1,2 km) de distância", "até o passageiro"). */
+    fun hasPickupLabel(line: String): Boolean = fold(line).let { f -> PICKUP_LABELS.any { f.contains(it) } }
+
     /** Minúsculas e sem acentos — só para comparar palavras-chave. */
     fun fold(text: String): String =
         Normalizer.normalize(text, Normalizer.Form.NFD).replace(COMBINING, "").lowercase()
