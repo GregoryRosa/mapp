@@ -45,6 +45,9 @@ object UberParser : BaseOfferParser(Platform.UBER) {
     // Na Uber o cartão da oferta aparece por cima da tela inicial (ganhos "R$ 0,00", "1-3 min", "+R$ 4"):
     // lê só o bloco do cartão.
     override val scopeToOfferBlock = true
+    // A aba Ganhos lista as viagens com valor, tempo, km e endereço e virava Card (relato do dono,
+    // 12/12/2026): só o cartão da oferta conta.
+    override val requiresCardMarker = true
     override val nonAddressTexts = listOf(
         "UberX", "Comfort", "Black", "Uber Black", "Uber Flash", "Flash", "Moto", "Uber Moto", "Juntos",
         "Electric", "Uber Electric", "Elétrico", "Priority", "Prioridade", "Bag", "Exclusivo", "Viagem", "Aceitar", "Corresponder",
@@ -155,6 +158,13 @@ abstract class BaseOfferParser(final override val platform: Platform) : OfferPar
      */
     protected open val scopeToOfferBlock: Boolean = false
 
+    /**
+     * true = só é oferta com uma marca que existe apenas no cartão da oferta ([hasCardMarker]): botão
+     * Aceitar/Selecionar, "Est. de R$/km", nota do passageiro com o nº de viagens ou "de distância".
+     * Valor + tempo/km + endereço sozinhos também aparecem em listas de viagens (aba Ganhos da Uber).
+     */
+    protected open val requiresCardMarker: Boolean = false
+
     /** Se só existe UM par sem rótulo, ele é a viagem (true) ou a busca (false)? CALIBRAR. */
     protected open val singleUnlabeledLegIsTrip: Boolean = true
 
@@ -168,6 +178,7 @@ abstract class BaseOfferParser(final override val platform: Platform) : OfferPar
         // OCR: não há repetição, e linhas iguais ("Porto Alegre" nos dois endereços) precisam ficar.
         val all = if (fromOcr) split.map(ParseUtils::cleanOcrLine) else split.distinct()
         val lines = if (scopeToOfferBlock) offerBlock(all, dedupe = !fromOcr) ?: return null else all
+        if (requiresCardMarker && !hasCardMarker(lines)) return null
         val price = pickPrice(lines) ?: return null
 
         val legs = extractLegs(lines, dedupe = !fromOcr)
@@ -266,6 +277,12 @@ abstract class BaseOfferParser(final override val platform: Platform) : OfferPar
     }
 
     private fun isAcceptButton(line: String): Boolean = ParseUtils.isAcceptLine(line, acceptKeywords)
+
+    /** Alguma linha que só o cartão da oferta tem (ver [requiresCardMarker]). */
+    fun hasCardMarker(lines: List<String>): Boolean = lines.any { line ->
+        ParseUtils.isOfferButton(line, acceptKeywords) || ParseUtils.isPerKmEstimate(line) ||
+            ParseUtils.hasRatingWithTrips(line) || ParseUtils.hasPickupLabel(line)
+    }
 
     /**
      * Valor da corrida numa linha: maior que zero ("R$ 0,00" = ganhos do dia), sem ser acréscimo

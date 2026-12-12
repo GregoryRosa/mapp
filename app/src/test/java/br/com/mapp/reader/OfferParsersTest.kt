@@ -59,7 +59,7 @@ class OfferParsersTest {
     @Test fun uber_pares_sem_rotulo_usam_ordem() {
         val texts = listOf(
             "UberX", "R$12.50", "3 min (850 m)", "Rua das Flores, 45 - Centro",
-            "15 min (7,8 km)", "Av. Brasil, 2000 - Jardim América",
+            "15 min (7,8 km)", "Av. Brasil, 2000 - Jardim América", "Aceitar",
         )
         val o = UberParser.parse(texts)!!
         assertEquals(12.50, o.price, eps)
@@ -99,6 +99,43 @@ class OfferParsersTest {
 
     @Test fun uber_tela_de_ganhos_nao_e_oferta() {
         assertNull(UberParser.parse(listOf("Ganhos de hoje", "R$ 152,30", "Você está online")))
+    }
+
+    // Aba Ganhos da Uber (relato do dono, 12/12/2026: virava Card de oferta). Lista de viagens com valor,
+    // tempo, km e endereço — tudo o que a regra antiga pedia — mas sem nada que só o cartão da oferta tem.
+    private val uberAbaGanhos = listOf(
+        "Ganhos", "Esta semana", "8 de dez. - 15 de dez.", "R$ 1.248,30", "Online", "31 h 20 min", "Viagens", "52",
+        "Pontos", "Atividade recente", "UberX", "Hoje, 14:32", "R$ 18,40", "22 min • 12.5 km",
+        "Rua Augusta, 1500 - Consolação", "Av. Paulista, 900 - Bela Vista",
+        "Comfort", "Hoje, 13:05", "R$ 27,90", "18 min • 9.1 km", "R. Vergueiro, 3000 - Vila Mariana",
+        "Ver todas", "Selecionar período",
+    )
+
+    @Test fun uber_aba_ganhos_nao_e_oferta() {
+        assertNull(UberParser.parse(uberAbaGanhos))
+        assertNull(UberParser.parse(uberAbaGanhos, fromOcr = true))
+        // Detalhes de uma viagem da lista: valor, duração, distância e endereços.
+        val detalhe = listOf(
+            "UberX", "R$ 18,40", "Duração", "22 min", "Distância", "12.5 km",
+            "Rua Augusta, 1500 - Consolação", "Av. Paulista, 900 - Bela Vista", "Seus ganhos", "R$ 18,40",
+        )
+        assertNull(UberParser.parse(detalhe))
+        assertNull(UberParser.parse(detalhe, fromOcr = true))
+    }
+
+    @Test fun uber_qualquer_marca_do_cartao_basta() {
+        // Mesmo bloco da lista de Ganhos + UMA marca do cartão da oferta = oferta.
+        val base = listOf("UberX", "R$ 18,40", "6 min • 1.6 km", "Rua Augusta, 1500 - Consolação", "22 min • 12.5 km", "Av. Paulista, 900 - Bela Vista")
+        assertNull(UberParser.parse(base))
+        for (marca in listOf("Aceitar", "Selecionar", "Aceitar viagem", "Est. de R$1,50/km", "★ 4,92 (640)")) {
+            val texts = base.take(2) + marca + base.drop(2)
+            assertEquals(marca, 18.40, UberParser.parse(texts)!!.price, eps)
+        }
+        assertNotNull(UberParser.parse(listOf("R$ 18,40", "6 min (1,6 km) de distância", "Rua Augusta, 1500 - Consolação")))
+        // Parecidas, mas de outras telas.
+        for (outra in listOf("Selecionar período", "Aceitar termos", "Gorjeta R$ 4,50 (2)", "R$ 1,50/km")) {
+            assertNull(outra, UberParser.parse(base.take(2) + outra + base.drop(2)))
+        }
     }
 
     // Textos REAIS (prints de 12/11/2026, Uber Driver, Viamão/Porto Alegre).
@@ -253,7 +290,7 @@ class OfferParsersTest {
     // ------------------------------------------------------------------ geral
 
     @Test fun um_unico_par_sem_rotulo_e_viagem() {
-        val o = UberParser.parse(listOf("R$ 9,80", "12 min (5,0 km)", "Rua Chile, 50 - Comércio"))!!
+        val o = UberParser.parse(listOf("R$ 9,80", "12 min (5,0 km)", "Rua Chile, 50 - Comércio", "Aceitar"))!!
         assertEquals(12, o.tripMin)
         assertEquals(5.0, o.tripKm!!, eps)
         assertNull(o.pickupMin)
