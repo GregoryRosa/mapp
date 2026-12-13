@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.Work
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -64,6 +65,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -93,15 +95,17 @@ import org.osmdroid.views.overlay.MapEventsOverlay
 import org.osmdroid.util.GeoPoint as OsmGeoPoint
 
 /**
- * Tela **Zonas**, em duas abas:
+ * Tela **Zonas**, em três abas:
  * - **Minhas zonas**: o editor de sempre — desenhe o polígono no mapa e salve (R4).
+ * - **Zonas de atuação**: onde o motorista quer terminar as corridas; com alguma ligada, o Card só
+ *   fica verde com o destino dentro dela e no horário dela ([WorkZonesTab]).
  * - **Mapa de calor**: zonas que o app desenha sozinho a partir do histórico de ofertas
  *   ([HeatMapTab]), com botões de métrica e filtros.
  */
 @Composable
 fun ZonesScreen(onBack: () -> Unit) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    SupportTab(Routes.ZONES, if (tab == 0) "Minhas zonas" else "Mapa de calor")
+    SupportTab(Routes.ZONES, ZONE_TABS[tab.coerceIn(ZONE_TABS.indices)].first)
     Scaffold(topBar = { BackTopBar("Zonas", onBack) }) { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
             TabRow(selectedTabIndex = tab, containerColor = Color.Transparent, contentColor = MappColors.Teal) {
@@ -116,14 +120,20 @@ fun ZonesScreen(onBack: () -> Unit) {
                         Text(
                             t.first,
                             style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1,
+                            // "Zonas de atuação" pode quebrar em 2 linhas em tela estreita ou fonte grande.
+                            maxLines = 2,
+                            textAlign = TextAlign.Center,
                             modifier = Modifier.padding(start = 4.dp, top = 4.dp, end = 4.dp, bottom = 10.dp),
                         )
                     }
                 }
             }
             Box(Modifier.fillMaxWidth().weight(1f)) {
-                if (tab == 0) MyZonesTab() else HeatMapTab()
+                when (tab) {
+                    0 -> MyZonesTab()
+                    1 -> WorkZonesTab()
+                    else -> HeatMapTab()
+                }
             }
         }
     }
@@ -131,6 +141,7 @@ fun ZonesScreen(onBack: () -> Unit) {
 
 private val ZONE_TABS = listOf(
     "Minhas zonas" to Icons.Filled.Place,
+    "Zonas de atuação" to Icons.Filled.Work,
     "Mapa de calor" to Icons.Filled.LocalFireDepartment,
 )
 
@@ -524,19 +535,19 @@ internal fun SaveZoneDialog(
 private const val PIN_ZOOM = 17.0
 
 /** Linhas visíveis na lista de zonas/pins (as demais rolam). */
-private const val VISIBLE_ROWS = 3
+internal const val VISIBLE_ROWS = 3
 
 /** Altura mínima de uma linha de duas linhas de texto no Material 3. */
-private val MIN_ROW_HEIGHT = 72.dp
+internal val MIN_ROW_HEIGHT = 72.dp
 
 @Composable
-private fun OneLine(text: String) = Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+internal fun OneLine(text: String) = Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis)
 
 @Composable
-private fun ColorDot(argb: Int) = Box(Modifier.size(18.dp).background(Color(argb), CircleShape))
+internal fun ColorDot(argb: Int) = Box(Modifier.size(18.dp).background(Color(argb), CircleShape))
 
 @Composable
-private fun EmptyListText(text: String) = Text(
+internal fun EmptyListText(text: String) = Text(
     text,
     modifier = Modifier.padding(16.dp),
     style = MaterialTheme.typography.bodyMedium,
@@ -548,7 +559,7 @@ private fun pinTime(pin: ZonePin): String = PIN_TIME.format(Date(pin.id))
 
 /** Botão principal do editor (Salvar, Desenhar zona): verde-água do MApp; desligado fica cinza legível. */
 @Composable
-private fun editorPrimaryColors() = ButtonDefaults.buttonColors(
+internal fun editorPrimaryColors() = ButtonDefaults.buttonColors(
     containerColor = MappColors.Teal,
     contentColor = Color(0xFF00201D),
     disabledContainerColor = Color(0xFF1A3440),
@@ -557,12 +568,12 @@ private fun editorPrimaryColors() = ButtonDefaults.buttonColors(
 
 /** Botões secundários do editor (Desfazer, Cancelar): texto claro sobre o fundo escuro. */
 @Composable
-private fun editorOutlinedColors() = ButtonDefaults.outlinedButtonColors(
+internal fun editorOutlinedColors() = ButtonDefaults.outlinedButtonColors(
     contentColor = MappColors.Text,
     disabledContentColor = MappColors.TextDim.copy(alpha = 0.6f),
 )
 
-private fun editorBorder(enabled: Boolean) =
+internal fun editorBorder(enabled: Boolean) =
     BorderStroke(1.dp, if (enabled) MappColors.Aqua else MappColors.TextDim.copy(alpha = 0.35f))
 
 private fun pinColor(pin: ZonePin): Int = pin.type.defaultColorArgb.toInt() or 0xFF000000.toInt()

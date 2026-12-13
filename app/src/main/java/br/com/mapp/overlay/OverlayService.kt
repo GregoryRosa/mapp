@@ -76,6 +76,9 @@ import br.com.mapp.core.goal.Routines
 import br.com.mapp.finance.ReportMath
 import br.com.mapp.maps.LocationProvider
 import br.com.mapp.maps.PinStore
+import br.com.mapp.maps.WorkZoneStore
+import br.com.mapp.core.zone.WorkCheck
+import br.com.mapp.core.zone.WorkZones
 import br.com.mapp.reader.OfferAccessibilityService
 import br.com.mapp.core.status.ReaderCheck
 import br.com.mapp.reader.ReaderStatus
@@ -143,6 +146,9 @@ class OverlayService : LifecycleService() {
 
     private var zones: List<Zone> = emptyList()
     private var shownKey: OfferKey? = null
+
+    /** Oferta cuja cor pelas zonas de atuação já foi dita (o destino é localizado depois do 1º aviso). */
+    private var workSpokenKey: OfferKey? = null
     private var dismissedKey: OfferKey? = null
     private var announcedZones: Set<ZoneHit> = emptySet()
 
@@ -1610,10 +1616,14 @@ class OverlayService : LifecycleService() {
         val exclusiveSound = OverlayPrefs.exclusiveSound(this)
         // Filtros do Card (Card → Filtros) que casam e têm "falar o nome".
         val spokenFilters = CardFilters.spoken(CardFilters.matching(OverlayPrefs.cardFilters(this), offer))
+        // Zonas de atuação: com alguma ligada, o 1º aviso sai sem o destino localizado (no máximo amarelo).
+        val work = WorkZones.check(WorkZoneStore.zones(this).value, offer, java.time.ZoneId.systemDefault())
         if (key != shownKey) {
             shownKey = key
             announcedZones = alertZones
             announcedFilters = spokenFilters.toSet()
+            // Destino já conhecido no 1º aviso: a cor dita já é a das zonas de atuação.
+            workSpokenKey = if (work == WorkCheck.Unknown) null else key
             // Um som antes da voz: aviso de parada (se ligado), tudo verde = som de corrida ótima ou aviso de exclusiva.
             val soundMs = when (OfferSounds.pick(hasStops, great, stopSound, exclusive, exclusiveSound)) {
                 OfferSound.STOP -> playStopAlert(key)
@@ -1628,6 +1638,13 @@ class OverlayService : LifecycleService() {
             if (freshFilters.isNotEmpty()) {
                 announcedFilters = announcedFilters + freshFilters
                 voice?.announceFilters(freshFilters)
+            }
+            // Destino localizado agora: diz a cor nova (fora da zona de atuação = vermelho; dentro e verde = verde).
+            if (workSpokenKey != key) {
+                WorkZones.spoken(work, offer.signal)?.let {
+                    workSpokenKey = key
+                    voice?.announceFilters(listOf(it))
+                }
             }
             if (!announcedZones.containsAll(alertZones)) {
                 // Zonas chegam na 2ª etapa (depois da geocodificação): avisa só o que é novo.

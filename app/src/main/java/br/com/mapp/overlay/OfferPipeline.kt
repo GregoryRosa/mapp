@@ -14,8 +14,11 @@ import br.com.mapp.core.model.RawOffer
 import br.com.mapp.core.model.VehicleCostConfig
 import br.com.mapp.core.model.Zone
 import br.com.mapp.core.repo.Repositories
+import br.com.mapp.core.zone.WorkZones
 import br.com.mapp.maps.GeocodingRepository
 import br.com.mapp.maps.LocationProvider
+import br.com.mapp.maps.WorkZoneStore
+import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -46,6 +49,9 @@ class OfferPipeline(
 ) {
     private val geocoder = GeocodingRepository.get(context)
     private val location = LocationProvider.get(context)
+
+    /** Zonas de atuação (Zonas → Zonas de atuação): com alguma ligada, verde só com o destino dentro dela. */
+    private val workZones = WorkZoneStore.zones(context)
 
     // Configuração em memória (atualizada pelo Room): a 1ª etapa não espera o banco.
     @Volatile private var profile: FilterProfile? = null
@@ -134,7 +140,7 @@ class OfferPipeline(
         val zones = zones ?: orDefault(emptyList()) { repos.zones.all().first() }
 
         // Etapa 1: semáforo imediato.
-        var result = OfferEvaluator.evaluate(raw, profile, cost)
+        var result = withWorkZones(OfferEvaluator.evaluate(raw, profile, cost))
         show(result.withLate(current))
 
         try {
@@ -149,8 +155,10 @@ class OfferPipeline(
                     Triple(pickup.await(), dropoff.await(), stops.awaitAll())
                 }
                 if (located.first != null || located.second != null || located.third.any { it != null }) {
-                    result = OfferEvaluator.evaluate(raw, profile, cost, zones, located.first, located.second)
-                        .copy(stops = located.third)
+                    result = withWorkZones(
+                        OfferEvaluator.evaluate(raw, profile, cost, zones, located.first, located.second)
+                            .copy(stops = located.third),
+                    )
                     show(result.withLate(current))
                 }
             }
@@ -158,6 +166,10 @@ class OfferPipeline(
             if (!current.superseded) withContext(NonCancellable) { safeRecord(result.withLate(current)) }
         }
     }
+
+    /** Destino fora das zonas de atuação ligadas (ou do horário delas) = vermelho; sem destino = sem verde. */
+    private fun withWorkZones(offer: EvaluatedOffer): EvaluatedOffer =
+        WorkZones.apply(offer, workZones.value, ZoneId.systemDefault())
 
     private suspend fun safeRecord(offer: EvaluatedOffer) {
         try {
