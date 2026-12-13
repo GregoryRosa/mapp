@@ -25,7 +25,6 @@ import br.com.mapp.core.geo.StreetView
 import br.com.mapp.core.geo.StreetViewBudget
 import br.com.mapp.core.nav.NavTurns
 import br.com.mapp.reader.OfferAccessibilityService
-import java.time.LocalDate
 import java.time.ZonedDateTime
 
 /**
@@ -36,9 +35,10 @@ import java.time.ZonedDateTime
  * copiloto liga. Vários marcos: um de cada vez.
  *
  * **Ritmo do mês** (pedido do dono, 11/12/2026; regras em `core/geo/PhotoPace`): cada imagem também entra na
- * contagem por dia, e o MApp estima quando cada contador chega ao limite. Se for antes de o mês fechar e a foto
- * da próxima rua estiver ligada, o pop-up pergunta (uma vez por dia) se ele quer mantê-la: *Desativar* desliga
- * na hora a foto da próxima rua (Waze/Google Maps) e o teste dela; Card, notificação e Atividades continuam.
+ * contagem por dia e, **a cada 250 imagens** de um contador ([PhotoPace.checkpoint], pedido do dono em
+ * 13/12/2026), o MApp refaz a estimativa de quando cada contador chega ao limite. Se for antes de o mês fechar e
+ * a foto da próxima rua estiver ligada, o pop-up pergunta se ele quer mantê-la: *Desativar* desliga na hora a
+ * foto da próxima rua (Waze/Google Maps) e o teste dela; Card, notificação e Atividades continuam.
  * O aviso de cada 1.000 também mostra a estimativa.
  */
 object PhotoAlert {
@@ -47,7 +47,6 @@ object PhotoAlert {
     private const val PREFS = "mapp_photo_alert"
     private const val KEY_QUEUE = "queue"
     private const val KEY_DAYS = "days_"
-    private const val KEY_ASKED = "pace_asked"
 
     private val main = Handler(Looper.getMainLooper())
     private var shown: PhotoAlertView? = null
@@ -68,14 +67,14 @@ object PhotoAlert {
             }
             TripLog.add(ctx, "📷 Marco de imagens do Google: ${milestone.title.substringAfter(' ')}")
         }
-        checkPace(ctx, now)
+        // A cada 250 imagens do contador no mês, a estimativa é refeita (pedido do dono, 13/12/2026).
+        if (PhotoPace.checkpoint(before.usedIn(month), after.usedIn(month))) checkPace(ctx, now)
         main.post { showNext(ctx) }
     }
 
     /** Mostra o aviso guardado, se houver (copiloto ligou, janela do MApp trocou). Main thread. */
     fun showPending(context: Context) {
         val ctx = context.applicationContext
-        checkPace(ctx, ZonedDateTime.now())
         main.post { showNext(ctx) }
     }
 
@@ -101,7 +100,11 @@ object PhotoAlert {
 
     private fun checkPace(ctx: Context, now: ZonedDateTime) {
         if (askPending) return
-        if (PhotoPace.shouldAsk(forecasts(ctx, now), nextStreetOn(ctx), askedDay(ctx), now.toLocalDate())) askPending = true
+        val forecasts = forecasts(ctx, now)
+        val ask = PhotoPace.shouldAsk(forecasts, nextStreetOn(ctx))
+        if (ask) askPending = true
+        val summary = forecasts.joinToString("; ") { PhotoPace.line(it) }.ifEmpty { "sem ritmo ainda" }
+        TripLog.add(ctx, "📷 Ritmo das fotos refeito: $summary${if (ask) "" else " — sem pergunta"}")
     }
 
     private fun showNext(ctx: Context) {
@@ -128,12 +131,10 @@ object PhotoAlert {
         view.show(next.title, next.message + pace.orEmpty(), alignStart = false, listOf(PhotoAlertView.Action("Fechar", primary = true, run = done)))
     }
 
-    /** Pergunta do ritmo: só se ainda vale agora (opção ligada, acaba antes do mês fechar, não perguntado hoje). */
+    /** Pergunta do ritmo: só se ainda vale agora (opção ligada e acaba antes do mês fechar). */
     private fun showAsk(ctx: Context) {
-        val now = ZonedDateTime.now()
-        val today = now.toLocalDate()
-        val forecasts = forecasts(ctx, now)
-        if (!PhotoPace.shouldAsk(forecasts, nextStreetOn(ctx), askedDay(ctx), today)) {
+        val forecasts = forecasts(ctx)
+        if (!PhotoPace.shouldAsk(forecasts, nextStreetOn(ctx))) {
             askPending = false
             return
         }
@@ -164,7 +165,6 @@ object PhotoAlert {
             return
         }
         askPending = false
-        setAskedDay(ctx, today)
         val summary = forecasts.filter { it.beforeMonthEnd }.joinToString("; ") { PhotoPace.line(it) }
         TripLog.add(ctx, "📷 Ritmo das fotos: $summary — perguntei se mantém a foto da próxima rua")
     }
@@ -201,14 +201,6 @@ object PhotoAlert {
         } catch (e: Exception) {
             Log.w(TAG, "Falha ao guardar as imagens do dia", e)
         }
-    }
-
-    private fun askedDay(ctx: Context): LocalDate? =
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_ASKED, null)
-            ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-
-    private fun setAskedDay(ctx: Context, day: LocalDate) {
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_ASKED, day.toString()).apply()
     }
 
     private fun load(ctx: Context): List<PhotoMilestone> =

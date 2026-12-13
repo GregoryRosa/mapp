@@ -482,7 +482,7 @@ private fun NextStreetCard(refresh: Int) {
                         "Ritmo do mês: ainda poucas fotos para estimar quando acaba."
                     } else {
                         "Ritmo do mês:\n" + pace.joinToString("\n") { PhotoPace.line(it) } +
-                            "\nSe for acabar antes do fim do mês, o MApp pergunta (uma vez por dia) se você quer manter esta foto."
+                            "\nA cada 250 fotos o MApp refaz a conta e, se for acabar antes do fim do mês, pergunta se você quer manter esta foto."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = if (pace.any { it.beforeMonthEnd }) MappColors.Warn else MappColors.TextDim,

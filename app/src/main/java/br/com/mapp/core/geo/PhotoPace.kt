@@ -70,10 +70,11 @@ data class PhotoForecast(
 }
 
 /**
- * **Ritmo das imagens do Google** (pedido do dono, 11/12/2026): a cada foto da rua ou vista de satélite pega, o
- * MApp estima em quanto tempo o contador do mês chega ao limite. Se for antes de o mês fechar e a **foto da
- * próxima rua** (Waze/Google Maps) estiver ligada, pergunta se ele quer mantê-la — *Desativar* desliga na hora,
- * e ficam só as fotos do Card, da notificação e de Atividades.
+ * **Ritmo das imagens do Google** (pedido do dono, 11/12/2026): a cada [CHECK_EVERY] fotos da rua ou vistas de
+ * satélite no mês ([checkpoint], pedido do dono em 13/12/2026 — antes era a cada foto, uma vez por dia), o MApp
+ * refaz a estimativa de quando o contador chega ao limite. Se for antes de o mês fechar e a **foto da próxima
+ * rua** (Waze/Google Maps) estiver ligada, pergunta se ele quer mantê-la — *Desativar* desliga na hora, e ficam
+ * só as fotos do Card, da notificação e de Atividades.
  *
  * Ritmo = imagens dos últimos [WINDOW_DAYS] dias (hoje incluído, dias sem imagem contam como zero) ÷ o tempo
  * desses dias até agora (nunca menos de [MIN_SPAN] — no começo do dia a conta não explode). Enquanto a
@@ -82,6 +83,9 @@ data class PhotoForecast(
  * não há estimativa.
  */
 object PhotoPace {
+
+    /** A estimativa é refeita (e o pop-up pode aparecer) a cada tantas imagens do mesmo contador no mês. */
+    const val CHECK_EVERY = 250
 
     const val WINDOW_DAYS = 7
     const val KEEP_DAYS = 14
@@ -132,11 +136,17 @@ object PhotoPace {
     }
 
     /**
-     * Perguntar agora? Só com a foto da próxima rua ligada ([featureOn]), algum contador chegando ao limite antes
-     * de o mês fechar e no máximo **uma vez por dia** ([askedDay] = último dia perguntado).
+     * O contador do mês passou de [before] para [after] imagens e cruzou um múltiplo de [CHECK_EVERY] (250, 500,
+     * 750…): hora de refazer a estimativa. Mês virado (contador recomeçou) não conta.
      */
-    fun shouldAsk(forecasts: List<PhotoForecast>, featureOn: Boolean, askedDay: LocalDate?, today: LocalDate): Boolean =
-        featureOn && askedDay != today && forecasts.any { it.beforeMonthEnd }
+    fun checkpoint(before: Int, after: Int): Boolean = after > before && after / CHECK_EVERY != before / CHECK_EVERY
+
+    /**
+     * Perguntar? Só com a foto da próxima rua ligada ([featureOn]) e algum contador chegando ao limite antes de o
+     * mês fechar. Quem chama decide quando olhar: a cada [checkpoint].
+     */
+    fun shouldAsk(forecasts: List<PhotoForecast>, featureOn: Boolean): Boolean =
+        featureOn && forecasts.any { it.beforeMonthEnd }
 
     const val ASK_TITLE = "📷 As fotos do Google vão acabar antes do fim do mês"
     const val KEEP = "Manter ativada"
