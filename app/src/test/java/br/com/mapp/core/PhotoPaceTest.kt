@@ -90,14 +90,22 @@ class PhotoPaceTest {
     }
 
     @Test
-    fun asksOnceADayOnlyWithNextStreetOn() {
+    fun recheckEvery250Photos() {
+        assertTrue(PhotoPace.checkpoint(249, 250))
+        assertTrue(PhotoPace.checkpoint(499, 500))
+        assertFalse(PhotoPace.checkpoint(250, 251))
+        assertFalse(PhotoPace.checkpoint(498, 499))
+        // Mês virou: o contador recomeça e não é conferência.
+        assertFalse(PhotoPace.checkpoint(4_999, 1))
+    }
+
+    @Test
+    fun asksOnlyWithNextStreetOnAndEndingBeforeMonth() {
         val log = days(LocalDate.of(2026, 11, 20), 9 to 1_000, 10 to 1_000, 11 to 1_000)
         val f = listOfNotNull(PhotoPace.forecast(PhotoKind.SATELLITE, 6_000, limit, log, at(11, 20)))
-        val today = LocalDate.of(2026, 12, 11)
-        assertTrue(PhotoPace.shouldAsk(f, featureOn = true, askedDay = LocalDate.of(2026, 12, 10), today = today))
-        assertFalse(PhotoPace.shouldAsk(f, featureOn = true, askedDay = today, today = today))
-        assertFalse(PhotoPace.shouldAsk(f, featureOn = false, askedDay = null, today = today))
-        assertFalse(PhotoPace.shouldAsk(emptyList(), featureOn = true, askedDay = null, today = today))
+        assertTrue(PhotoPace.shouldAsk(f, featureOn = true))
+        assertFalse(PhotoPace.shouldAsk(f, featureOn = false))
+        assertFalse(PhotoPace.shouldAsk(emptyList(), featureOn = true))
         val msg = PhotoPace.askMessage(f)
         assertTrue(msg.contains("Satélite: 6.000 de 9.500"))
         assertTrue(msg.contains("Quer deixar ela ativada?"))
