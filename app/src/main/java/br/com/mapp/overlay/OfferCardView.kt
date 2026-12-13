@@ -38,6 +38,8 @@ import br.com.mapp.core.model.ZoneType
 import br.com.mapp.core.route.RideRoute
 import br.com.mapp.core.route.RouteStop
 import br.com.mapp.core.route.StopKind
+import br.com.mapp.core.zone.WorkReason
+import br.com.mapp.core.zone.WorkZones
 import br.com.mapp.maps.MapViews
 import br.com.mapp.maps.toOsm
 import kotlinx.coroutines.CoroutineScope
@@ -317,6 +319,10 @@ class OfferCardView(
         reasonsBox.removeAllViews()
         o.reasons.forEach { reason ->
             when {
+                // Zonas de atuação: fora (ou fora do horário) em vermelho; dentro em verde; sem destino, aviso.
+                WorkZones.kindOf(reason) == WorkReason.BAD -> reasonsBox.addView(reasonLine("⚠ $reason", DANGER_TEXT, bold = true))
+                WorkZones.kindOf(reason) == WorkReason.INSIDE -> reasonsBox.addView(reasonLine("✓ $reason", HIGH_DEMAND_TEXT))
+                WorkZones.kindOf(reason) == WorkReason.PENDING -> reasonsBox.addView(reasonLine("• $reason", WARNING_TEXT))
                 reason.contains("zona perigosa", ignoreCase = true) ->
                     reasonsBox.addView(reasonLine("⚠ $reason", DANGER_TEXT, bold = true))
                 reason.contains("alta demanda", ignoreCase = true) ->
