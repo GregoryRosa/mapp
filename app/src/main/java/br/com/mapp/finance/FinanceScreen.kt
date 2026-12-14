@@ -552,7 +552,7 @@ private fun weekForecastText(
     normal: Boolean,
 ): String? {
     val label = if (normal) "seu normal" else "sua média"
-    val pace = if (normal) "No seu dia normal" else "Na sua média"
+    val pace = if (normal) "No seu ritmo normal" else "Na sua média"
     return when (f) {
         GoalForecast.Reached ->
             if (fixedLeft >= 0.005) {
@@ -563,7 +563,7 @@ private fun weekForecastText(
             }
         GoalForecast.NoPace -> "Ainda sem corridas para calcular o seu ritmo."
         is GoalForecast.ReachOn -> listOfNotNull(
-            needLine("🎯 Faltam ${Format.brlWhole(p.remaining)} para a meta da semana: ", f.neededGrossPerDay, f.neededPerDay,
+            needLine(weekPrefix(p), f.neededGrossPerDay, f.neededPerDay,
                 f.daysLeft, f.onlyToday, f.grossPerDay, label, f.neededGrossOffDay, f.offDaysLeft, f.commonDaysLeft),
             "✅ $pace, você bate ${whenText(f.date, today)}.",
         ).joinToString("\n")
@@ -575,7 +575,7 @@ private fun weekForecastText(
                     (f.grossPerDay?.let { " (${Format.brlWhole(it)})." } ?: ".")
             } else {
                 listOfNotNull(
-                    needLine("🎯 Faltam ${Format.brlWhole(p.remaining)} para a meta da semana: ", f.neededGrossPerDay,
+                    needLine(weekPrefix(p), f.neededGrossPerDay,
                         f.neededPerDay, f.daysLeft, f.onlyToday, f.grossPerDay, label,
                         f.neededGrossOffDay, f.offDaysLeft, f.commonDaysLeft),
                     "⚠️ $pace, fecha a semana com ~${Format.brlWhole(f.projected)} (${Format.brlWhole(f.missing)} abaixo da meta).",
@@ -603,7 +603,7 @@ private fun monthForecastText(
             "🧾 Contas do mês: ${Format.brlWhole(target - left)} de ${Format.brlWhole(target)} pagas."
         }
     }
-    val pace = if (normal) "No seu dia normal" else "Na sua média"
+    val pace = if (normal) "No seu ritmo normal" else "Na sua média"
     val label = if (normal) "seu normal" else "sua média"
     fun payoff(date: LocalDate?): String = when (date) {
         null -> ""
@@ -635,7 +635,7 @@ private fun monthForecastText(
                     "🎯 Para bater a meta precisaria de ${amountText(f.neededGrossPerDay, f.neededPerDay)} por dia — " +
                         "bem acima do $label."
                 else -> needLine(
-                    "🎯 Para bater a meta: ", f.neededGrossPerDay, f.neededPerDay, f.daysLeft, f.onlyToday, null, label,
+                    "🎯 Para bater a meta, ", f.neededGrossPerDay, f.neededPerDay, f.daysLeft, f.onlyToday, null, label,
                     f.neededGrossOffDay, f.offDaysLeft, f.commonDaysLeft,
                 )
             }
@@ -649,8 +649,17 @@ private fun monthForecastText(
 }
 
 /**
- * "🎯 Faltam R$ 160 para a meta da semana: mais ~R$ 230 de bruto hoje (seu normal: R$ 400)." —
- * [prefix] + o bruto que falta por dia de trabalho + o dia normal.
+ * "🎯 Faltam R$ 237 de lucro para a meta da semana. Para chegar lá, " — a meta é de lucro líquido, e o
+ * que vem depois ([needLine]) é o **bruto** que o motorista precisa faturar por dia. Texto mudado a pedido
+ * do dono (14/12/2026): "Faltam R$ 237…: ~R$ 178 de bruto nos dias comuns" parecia que o dia normal dele
+ * rendia R$ 178 e a meta batia em 2 dias.
+ */
+private fun weekPrefix(p: GoalProgress): String =
+    "🎯 Faltam ${Format.brlWhole(p.remaining)} de lucro para a meta da semana. Para chegar lá, "
+
+/**
+ * "🎯 Faltam R$ 160 de lucro para a meta da semana. Para chegar lá, fature mais ~R$ 230 de bruto hoje
+ * (seu normal: R$ 400)." — [prefix] + o bruto que precisa faturar por dia de trabalho + o dia normal.
  */
 private fun needLine(
     prefix: String,
@@ -665,24 +674,27 @@ private fun needLine(
     commonLeft: Int = 0,
 ): String? {
     if (daysLeft <= 0 || (neededGross == null && neededProfit == null)) return null
+    // Sem o bruto, o que falta é lucro: "tire ~R$ X de lucro".
+    val verb = if (neededGross != null) "fature" else "tire"
     // Com folgas do outro emprego pela frente: um valor para o dia comum e outro para a folga.
     if (offLeft > 0 && offGross != null) {
         val offAmount = "~${Format.brlWhole(offGross.coerceAtLeast(0.0))}"
         val folgas = if (offLeft == 1) "1 folga" else "$offLeft folgas"
         return if (commonLeft > 0) {
             val comuns = if (commonLeft == 1) "1 dia comum" else "$commonLeft dias comuns"
-            prefix + "${amountText(neededGross, neededProfit)} nos dias comuns e $offAmount nas folgas (faltam $comuns e $folgas)."
+            prefix + "$verb ${amountText(neededGross, neededProfit)} por dia comum e $offAmount por folga " +
+                "(faltam $comuns e $folgas)."
         } else if (offLeft == 1) {
-            prefix + "$offAmount de bruto na folga que falta."
+            prefix + "fature $offAmount de bruto na folga que falta."
         } else {
-            prefix + "$offAmount de bruto por folga nas $folgas que faltam."
+            prefix + "fature $offAmount de bruto por folga nas $folgas que faltam."
         }
     }
     val amount = amountText(neededGross, neededProfit)
     val days = when {
-        onlyToday -> "mais $amount hoje"
-        daysLeft == 1 -> "$amount no dia de trabalho que falta"
-        else -> "$amount por dia nos ~$daysLeft dias de trabalho que faltam"
+        onlyToday -> "$verb mais $amount hoje"
+        daysLeft == 1 -> "$verb $amount no dia de trabalho que falta"
+        else -> "$verb $amount por dia nos ~$daysLeft dias de trabalho que faltam"
     }
     return prefix + days + (grossPerDay?.let { " ($label: ${Format.brlWhole(it)})." } ?: ".")
 }
