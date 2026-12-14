@@ -82,11 +82,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1380,10 +1385,23 @@ private const val OUTLIER_HELP = "outlierHelp"
 /**
  * Botão (?) dos dias fora da curva: toque abre um balão com cada dia (data e bruto) e se ficou acima do
  * normal — talvez folga do outro emprego não marcada — ou abaixo (dia curto). Toque fora fecha.
+ * Dia acima com outro emprego tem o link **Marcar no calendário** (pedido do dono, 14/12/2026): marca a
+ * folga na hora ([onToggleOff]), sem abrir o calendário; marcado, vira "✓ Folga marcada (desfazer)".
  */
 @Composable
-private fun OutlierHelp(typical: TypicalDay, otherJob: Boolean) {
+private fun OutlierHelp(
+    typical: TypicalDay,
+    otherJob: Boolean,
+    markedOff: Set<LocalDate> = emptySet(),
+    onToggleOff: ((LocalDate) -> Unit)? = null,
+) {
     var open by remember { mutableStateOf(false) }
+    // Lista tirada na hora de abrir: marcada como folga, o dia sai da média dos dias comuns, mas continua
+    // no balão com o "✓ Folga marcada" até fechar.
+    val shown = remember(open) { typical.outlierDays.sortedBy { it.date }.map { it to typical.isHigh(it) } }
+    val linkStyle = TextLinkStyles(
+        SpanStyle(color = MappColors.DeepTeal, fontWeight = FontWeight.Bold, textDecoration = TextDecoration.Underline),
+    )
     Box(
         Modifier
             .size(18.dp)
@@ -1414,16 +1432,32 @@ private fun OutlierHelp(typical: TypicalDay, otherJob: Boolean) {
                                 "${Format.brlWhole(typical.high)} (metade e 1,5× do seu dia típico).",
                             style = MaterialTheme.typography.bodySmall,
                         )
-                        typical.outlierDays.sortedBy { it.date }.forEach { d ->
-                            val high = typical.isHigh(d)
+                        shown.forEach { (d, high) ->
                             Text(
-                                "• ${shortDate(d.date)}: ${Format.brlWhole(d.gross)}" +
-                                    (if (d.hours > 0) " em ${hoursText(d.hours)}" else "") + " — " +
+                                buildAnnotatedString {
+                                    append(
+                                        "• ${shortDate(d.date)}: ${Format.brlWhole(d.gross)}" +
+                                            (if (d.hours > 0) " em ${hoursText(d.hours)}" else "") + " — ",
+                                    )
                                     when {
-                                        high && otherJob -> "bem acima: folga do outro emprego? Marque no calendário"
-                                        high -> "bem acima do normal"
-                                        else -> "bem abaixo: dia curto"
-                                    },
+                                        high && otherJob && onToggleOff != null -> {
+                                            append("bem acima: folga do outro emprego? ")
+                                            val marked = d.date in markedOff
+                                            withLink(
+                                                LinkAnnotation.Clickable(
+                                                    tag = "off-${d.date}",
+                                                    styles = linkStyle,
+                                                    linkInteractionListener = { onToggleOff(d.date) },
+                                                ),
+                                            ) {
+                                                append(if (marked) "✓ Folga marcada (desfazer)" else "Marcar no calendário")
+                                            }
+                                        }
+                                        high && otherJob -> append("bem acima: folga do outro emprego? Marque no calendário")
+                                        high -> append("bem acima do normal")
+                                        else -> append("bem abaixo: dia curto")
+                                    }
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
@@ -1445,6 +1479,8 @@ private fun MonthGoalCheckText(
     expensePerDay: Double = 0.0,
     monthLabel: String = "o mês",
     onUse: ((Double) -> Unit)? = null,
+    markedOff: Set<LocalDate> = emptySet(),
+    onToggleOff: ((LocalDate) -> Unit)? = null,
 ) {
     if (typical == null) {
         IconText(
@@ -1506,7 +1542,7 @@ private fun MonthGoalCheckText(
         inlineContent = if (help) {
             mapOf(
                 OUTLIER_HELP to InlineTextContent(Placeholder(18.sp, 18.sp, PlaceholderVerticalAlign.TextCenter)) {
-                    OutlierHelp(typical, withOff)
+                    OutlierHelp(typical, withOff || onToggleOff != null, markedOff, onToggleOff)
                 },
             )
         } else {
@@ -1594,6 +1630,8 @@ private fun GoalsDialog(
                     off = profile.off.takeIf { routine.otherJob }, offDays = offDays,
                     expensePerDay = expensePerDay, monthLabel = monthLabel,
                     onUse = { monthly = Format.input(it) },
+                    markedOff = routine.offDays,
+                    onToggleOff = if (routine.otherJob) { d -> onRoutine(routine.toggle(d)) } else null,
                 )
                 if (slices.isNotEmpty()) {
                     Text(
