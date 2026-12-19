@@ -64,6 +64,7 @@ import br.com.mapp.core.model.FuelType
 import br.com.mapp.core.model.KmBase
 import br.com.mapp.core.model.Platform
 import br.com.mapp.core.model.VehicleCostConfig
+import br.com.mapp.core.shift.BreakEven
 import br.com.mapp.core.shift.CostSplit
 import br.com.mapp.core.goal.GoalAdvance
 import br.com.mapp.core.shift.FixedPlan
@@ -596,6 +597,8 @@ private fun VehicleForm(
             }
         }
 
+        if (config != null) BreakEvenCard(config, average)
+
         IconText(
             when {
                 config == null -> "⚠️ Corrija os campos para salvar."
@@ -611,6 +614,53 @@ private fun VehicleForm(
                 "dias anteriores ficam com os custos daquele dia.",
             style = MaterialTheme.typography.bodySmall,
         )
+    }
+}
+
+/**
+ * **Mínimo por km para não ter prejuízo** ([BreakEven]): custo de um dia rodado (desgaste dos km do dia +
+ * fixos do mês ÷ dias rodados) ÷ média de corridas por dia rodado ÷ km médio da corrida (busca + viagem).
+ */
+@Composable
+private fun BreakEvenCard(config: VehicleCostConfig, average: KmAverage?) {
+    val b = BreakEven.of(
+        config.costPerKm, config.kmBase.kmPerDay, if (config.hasFixed) config.fixedMonthTotal else 0.0,
+        config.kmBase.daysPerMonth, average?.ridesPerDay, average?.kmPerRide,
+    )
+    GlassSurface(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Mínimo por km em cada corrida", style = MaterialTheme.typography.labelLarge)
+            if (b == null) {
+                Text(
+                    "Aparece quando houver corridas finalizadas nas jornadas dos últimos 30 dias (média de corridas " +
+                        "por dia rodado e km de cada uma).",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            } else {
+                Text(
+                    Format.perKm(b.perKm),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                val rides = "%.1f".format(Format.PT_BR, b.ridesPerDay)
+                val fixed = if (b.fixedDay > 0) {
+                    " + ${Format.brl(b.fixedDay)} de fixos (${Format.brl(config.fixedMonthTotal)} ÷ " +
+                        "${config.kmBase.daysPerMonth.toInt()} dias)"
+                } else {
+                    ""
+                }
+                Text(
+                    "Você faz ~$rides corridas por dia rodado, de ~${Format.km(b.kmPerRide)} (busca + viagem). Custo do dia: " +
+                        "${Format.brl(b.wearDay)} de desgaste (${Format.kmWhole(b.dayKm)})$fixed = ${Format.brl(b.dayCost)} " +
+                        "→ ${Format.brl(b.perRide)} por corrida.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(
+                    "Corrida com R$/km abaixo disso no Card não paga a parte dela nos custos do dia.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
     }
 }
 
