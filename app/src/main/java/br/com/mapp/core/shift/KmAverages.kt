@@ -15,6 +15,9 @@ import kotlin.math.roundToInt
  * [windowDays] = do 1º dia rodado da janela até hoje (1..30), [daysPerMonth] = dias rodados por mês
  * pelo ritmo da janela (null com menos de [KmAverages.MIN_WINDOW_FOR_DAYS] dias de histórico:
  * pouco para saber as folgas).
+ * [ridesPerDay] = corridas finalizadas por dia rodado, com 1 casa (null = nenhuma corrida na janela),
+ * [kmPerRide] = km médio de uma corrida finalizada, busca + viagem (o mesmo km do R$/km do Card; GPS
+ * quando mediu, senão o da oferta; null = nenhuma corrida com os dois km conhecidos).
  */
 data class KmAverage(
     val kmPerDay: Double,
@@ -22,6 +25,8 @@ data class KmAverage(
     val windowDays: Int,
     val daysPerMonth: Double?,
     val grossPerDay: Double? = null,
+    val ridesPerDay: Double? = null,
+    val kmPerRide: Double? = null,
 )
 
 /** Base dos custos do mês (Financeiro → Custos fixos) pela média das jornadas. */
@@ -51,7 +56,15 @@ object KmAverages {
         } else {
             null
         }
-        return KmAverage(kmPerDay, worked, window, perMonth, grossPerDay)
+        val rides = days.values.flatMap { list -> list.flatMap { s -> s.trips.filter { it.finished } } }
+        val ridesPerDay = if (rides.isNotEmpty()) (rides.size * 10.0 / worked).roundToInt() / 10.0 else null
+        val rideKm = rides.mapNotNull { t ->
+            val pickup = t.realPickupKm ?: return@mapNotNull null
+            val trip = t.realTripKm ?: return@mapNotNull null
+            (pickup + trip).takeIf { it > 0 }
+        }
+        val kmPerRide = if (rideKm.isNotEmpty()) rideKm.average() else null
+        return KmAverage(kmPerDay, worked, window, perMonth, grossPerDay, ridesPerDay, kmPerRide)
     }
 
     /**
