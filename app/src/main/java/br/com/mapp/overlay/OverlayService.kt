@@ -376,10 +376,19 @@ class OverlayService : LifecycleService() {
             toast("Jornada pausada")
         }
 
-        override fun endShift() {
+        override fun endShift(): Boolean {
+            val ctx = this@OverlayService
+            // Com corrida aberta não encerra (pedido do dono, 20/12/2026): ela ficava presa na jornada
+            // encerrada. O ✓/✕ das Atividades fecha a corrida; depois é só encerrar de novo.
+            val open = ManualRide.state(ShiftTracker.current(ctx).value, matcher.openRides)
+            ManualRide.endBlocked(open)?.let { msg ->
+                TripLog.add(ctx, "Encerrar jornada recusado: ${open.open} corrida(s) em aberto")
+                toast(msg, TRIP_NOTICE_MS)
+                return false
+            }
             // Custo fixo do dia pago primeiro: a jornada guarda a fração do bruto do dia que foi para ele.
             val share = liveDayShare()
-            val ended = ShiftTracker.end(this@OverlayService, costPerKm, costParts, share) ?: return
+            val ended = ShiftTracker.end(ctx, costPerKm, costParts, share) ?: return true
             // Km da jornada entram na média que divide os custos do mês (Custos fixos).
             FixedCostsSync.afterShiftEnded(this@OverlayService)
             countedKey = null
@@ -387,6 +396,7 @@ class OverlayService : LifecycleService() {
             saveTripMemory(force = true)
             val s = ShiftMath.summary(ended, costPerKm, System.currentTimeMillis(), share)
             tripToast("Jornada encerrada: ${s.trips} corridas · lucro ${ShiftMath.money(s.profit)}")
+            return true
         }
 
         override fun activities(): RideActivities {
