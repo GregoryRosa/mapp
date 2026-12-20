@@ -327,6 +327,8 @@ private fun EarningsTab(showGoals: Boolean, onGoalsDone: () -> Unit) {
                     FinanceMode.setDetailed(ctx, it)
                 }
             }
+            // Corrida que ficou aberta numa jornada encerrada: ✓ Finalizada / ✕ Não aconteceu.
+            item { StrandedRidesCard() }
             item {
                 PeriodCard(
                     detailed = detailed,

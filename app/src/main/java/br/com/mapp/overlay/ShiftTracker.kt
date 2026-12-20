@@ -11,6 +11,8 @@ import br.com.mapp.core.shift.Shift
 import br.com.mapp.core.shift.ShiftCodec
 import br.com.mapp.core.shift.ShiftMath
 import br.com.mapp.core.shift.ShiftTrip
+import br.com.mapp.core.shift.StrandedRide
+import br.com.mapp.core.shift.StrandedRides
 import br.com.mapp.core.shift.TripCategories
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -181,6 +183,13 @@ object ShiftTracker {
 
     /** Corrida em andamento foi cancelada (sai da jornada). */
     fun cancelPending(ctx: Context, platform: Platform? = null) = update(ctx) { it?.cancelPending(platform) }
+
+    /**
+     * Corrida que ficou aberta numa jornada já encerrada ([StrandedRides]): [finished] = true entra no
+     * ganho daquela jornada; false sai dela.
+     */
+    fun closeStranded(ctx: Context, ride: StrandedRide, finished: Boolean) =
+        updateHistory(ctx) { StrandedRides.close(it, ride, finished) }
 
     /**
      * Marcação manual no histórico de ofertas: coloca/tira a corrida na jornada em que a oferta

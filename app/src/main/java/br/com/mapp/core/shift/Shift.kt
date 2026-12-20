@@ -191,6 +191,20 @@ data class Shift(
         return copy(trips = trips.filterIndexed { j, _ -> j != i })
     }
 
+    /**
+     * Fecha a corrida aberta [atMillis] + [platform] (a que ficou em andamento numa jornada encerrada —
+     * [StrandedRides]): [finished] = true entra no ganho/lucro; false sai da jornada. Sem ela, nada muda.
+     */
+    fun closeTrip(atMillis: Long, platform: Platform, finished: Boolean): Shift {
+        val i = trips.indexOfFirst { !it.finished && it.atMillis == atMillis && it.platform == platform }
+        if (i < 0) return this
+        return if (finished) {
+            copy(trips = trips.mapIndexed { j, t -> if (j == i) t.copy(finished = true) else t })
+        } else {
+            copy(trips = trips.filterIndexed { j, _ -> j != i })
+        }
+    }
+
     /** Corrida aberta mais antiga de [platform] (null = de qualquer app). */
     fun nextToFinish(platform: Platform?): ShiftTrip? =
         trips.firstOrNull { !it.finished && (platform == null || it.platform == platform) }

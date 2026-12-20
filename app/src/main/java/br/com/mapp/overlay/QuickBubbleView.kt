@@ -84,7 +84,8 @@ class QuickBubbleView(
         // Jornada (▶/⏸ do menu circular)
         fun startShift()
         fun pauseShift()
-        fun endShift()
+        /** Segurar ▶/⏸ 3 s. false = não encerrou (corrida aberta: `ManualRide.endBlocked`). */
+        fun endShift(): Boolean
 
         /** Corrida atual e próxima (menu Atividades). */
         fun activities(): RideActivities
@@ -277,7 +278,8 @@ class QuickBubbleView(
 
     // ---- Segurar 3 s: ▶/⏸ encerra a jornada; "M" (ou ✕ do menu) desliga o copiloto
     private val shiftHold = HoldToConfirm(shiftButton, NEON_RED, 4f * density, HOLD_MS, graceMs = 0L) {
-        actions.endShift()
+        // Corrida aberta: não encerra e abre as Atividades, onde o ✓/✕ fecha a corrida.
+        if (!actions.endShift()) { closeRadial(); openActivities() }
     }
     /** O anel do "M" só aparece depois de um instante: toque normal não pisca vermelho. */
     private val bubbleHold = HoldToConfirm(bubble, NEON_RED, 4f * density, HOLD_MS, graceMs = HOLD_GRACE_MS) {

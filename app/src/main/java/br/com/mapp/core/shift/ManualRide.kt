@@ -46,6 +46,21 @@ object ManualRide {
         )
     }
 
+    /**
+     * **Encerrar a jornada com corrida aberta não vale** (pedido do dono, 20/12/2026: encerrou com uma
+     * corrida em andamento e ela ficou presa na jornada encerrada, sem jeito de finalizar). Devolve o aviso
+     * que explica por que não encerrou; null = pode encerrar.
+     */
+    fun endBlocked(state: State): String? {
+        if (!state.any) return null
+        val what = if (state.open > 1) {
+            "${state.open} corridas em andamento"
+        } else {
+            "Corrida em andamento" + (label(state.oldest)?.let { " ($it)" } ?: "")
+        }
+        return "⚠️ $what: a jornada não foi encerrada. Finalize (✓) ou tire (✕) em 📋 Atividades e encerre de novo."
+    }
+
     /** "UberX · R$ 23,40" (sem o tipo lido, o nome do app: "Uber · R$ 23,40"). */
     fun label(trip: ShiftTrip?): String? = trip?.let {
         (ShiftTrip.categoryName(it.category) ?: it.platform.label) + " · " + ShiftMath.money(it.price)

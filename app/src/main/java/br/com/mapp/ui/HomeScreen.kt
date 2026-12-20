@@ -59,6 +59,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import br.com.mapp.finance.StrandedRidesCard
 import br.com.mapp.MappApp
 import br.com.mapp.core.goal.GoalPlan
 import br.com.mapp.core.goal.Routines
@@ -206,6 +207,8 @@ fun HomeScreen(onNavigate: (String) -> Unit) {
             }
 
             TodayCard(running, onOpen = { onNavigate(Routes.FINANCE) })
+            // Corrida que ficou aberta numa jornada encerrada (some quando não há nenhuma).
+            StrandedRidesCard()
 
             Text(
                 "O MApp só lê as ofertas. Ele nunca aceita ou recusa corridas por você.",
