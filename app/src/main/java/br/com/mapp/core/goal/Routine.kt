@@ -27,8 +27,8 @@ data class Routine(
         "v1|${if (otherJob) 1 else 0}|${if (askOffDay) 1 else 0}|" + offDays.sorted().joinToString(",")
 
     companion object {
-        /** Folgas guardadas: só as dos últimos [KEEP_DAYS] e as que vêm. */
-        const val KEEP_DAYS = 120L
+        /** Folgas guardadas: as dos últimos 3 anos (o calendário dos Relatórios mostra as antigas) e as que vêm. */
+        const val KEEP_DAYS = 1096L
 
         /** Lê o que [encode] gravou; texto estragado = rotina vazia (só Uber). */
         fun decode(text: String?): Routine {
@@ -39,7 +39,7 @@ data class Routine(
         }
     }
 
-    /** Tira as folgas mais velhas que [KEEP_DAYS] antes de [today] (não precisam mais). */
+    /** Tira as folgas mais velhas que [KEEP_DAYS] antes de [today] (3 anos). */
     fun pruned(today: LocalDate): Routine = copy(offDays = offDays.filter { it >= today.minusDays(KEEP_DAYS) }.toSet())
 }
 

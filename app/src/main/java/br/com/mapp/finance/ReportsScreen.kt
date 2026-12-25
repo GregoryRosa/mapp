@@ -124,6 +124,8 @@ internal fun ReportsTab() {
             StatCard("R$/km médio (ofertas)", Format.perKm(offerSummary.avgPerKm), Modifier.weight(1f))
         }
 
+        ReportsCalendar(ReportMath.dateOf(now))
+
         SectionTitle("Ganhos por dia da semana")
         ChartCard {
             val max = byWeekday.maxOrNull() ?: 0.0

@@ -5,6 +5,7 @@ import br.com.mapp.billing.PlayBilling
 import br.com.mapp.core.repo.Repositories
 import br.com.mapp.data.DataModule
 import br.com.mapp.finance.FixedCostsSync
+import br.com.mapp.finance.HolidayAlerts
 import br.com.mapp.overlay.CopilotAutoStart
 import br.com.mapp.overlay.RideRatesStore
 import org.osmdroid.config.Configuration
@@ -23,6 +24,8 @@ class MappApp : Application() {
         RideRatesStore.watch(this)
         // Custos fixos: fecha o mês que acabou e acerta o R$ por corrida do dia (o que falta ÷ corridas que faltam).
         FixedCostsSync.refresh(this)
+        // Datas comemorativas: diário de ganhos e o alarme do próximo aviso.
+        HolidayAlerts.refresh(this)
         Configuration.getInstance().apply {
             userAgentValue = packageName
             osmdroidBasePath = filesDir.resolve("osmdroid")
