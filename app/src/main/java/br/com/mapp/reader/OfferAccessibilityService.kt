@@ -289,7 +289,7 @@ class OfferAccessibilityService : AccessibilityService() {
             if (parsed == null && texts.isNotEmpty()) {
                 // Texto: só o que ACHOU conta (ele quase nunca traz as telas da Uber; um "nada" daqui
                 // não pode descartar a etapa que a imagem acabou de ler).
-                TripScreens.detect(texts)?.let { stage -> handler.post { onStage(stage.copy(platform = platform)) } }
+                TripScreens.detect(texts, platform = platform)?.let { stage -> handler.post { onStage(stage.copy(platform = platform)) } }
             }
             ReaderStatus.onRead(ReaderStatus.SOURCE_TREE, platform.label, texts, parsed?.let(::summary))
             lastPlatform = platform
@@ -470,7 +470,7 @@ class OfferAccessibilityService : AccessibilityService() {
                         val parsed = if (lines.isEmpty()) null else parser.parse(lines, fromOcr = true)
                         // Toda leitura da imagem informa a etapa (null = nenhuma): é o que descarta ou
                         // confirma uma etapa lida uma vez.
-                        val stage = if (parsed == null) TripScreens.detect(lines, fromOcr = true)?.copy(platform = platform) else null
+                        val stage = if (parsed == null) TripScreens.detect(lines, fromOcr = true, platform = platform)?.copy(platform = platform) else null
                         if (TripCapture.isArmed(System.currentTimeMillis())) {
                             TripDetailsScreen.read(platform, lines, fromOcr = true)?.let(::onTripDetails)
                         }

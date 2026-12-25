@@ -56,7 +56,7 @@ object TripScreens {
      * [fromOcr] = texto da imagem (o que está visível). A tela inicial só vale na imagem: o texto da
      * Acessibilidade mistura a tela de fundo e pode ter "Procurando viagens" durante a corrida.
      */
-    fun detect(lines: List<String>, fromOcr: Boolean = false): TripEvent? {
+    fun detect(lines: List<String>, fromOcr: Boolean = false, platform: Platform? = null): TripEvent? {
         if (lines.isEmpty()) return null
         val folded = lines.map { ParseUtils.fold(it) }
         val keys = folded.map { line -> line.filter { it.isLetterOrDigit() } }
@@ -73,8 +73,16 @@ object TripScreens {
             }
         }
         if (fromOcr && keys.any { k -> idle.any { k.contains(it) } }) return TripEvent(TripStage.IDLE)
+        if (fromOcr && platform == Platform.NINETY_NINE && isNinetyNineIdle(keys)) return TripEvent(TripStage.IDLE)
         return null
     }
+
+    /**
+     * Tela inicial da 99 (print de 25/12/2026): barra de baixo só com "Buscando". A linha inteira tem de
+     * ser a palavra, e a navegação da 99 ("Chegada prevista: 19:30") nunca é tela inicial.
+     */
+    private fun isNinetyNineIdle(keys: List<String>): Boolean =
+        keys.any { it == "buscando" } && keys.none { it.contains("chegadaprevista") }
 
     /**
      * Distância até a busca/destino que a tela mostra ("2 min · 0,9 km"); ignora R$/km. Vale a que

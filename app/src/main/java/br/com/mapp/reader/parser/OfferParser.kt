@@ -88,6 +88,46 @@ object NinetyNineParser : BaseOfferParser(Platform.NINETY_NINE) {
         "99entrega" to "Entrega", "entrega" to "Entrega",
         "99negocia" to "Negocia", "negocia" to "Negocia",
     )
+
+    /**
+     * Tela inicial da 99 (print de 25/12/2026): o anúncio "99 Abastece" tem valor ("R$5,54"), endereço do
+     * posto e distância ("6.5km") e virava Card de corrida. Sai da leitura antes de procurar a oferta — se
+     * uma oferta de verdade aparecer por cima, ela é lida sem se misturar com o posto.
+     */
+    override fun prepare(lines: List<String>): List<String> {
+        val out = ArrayList<String>(lines.size)
+        var i = 0
+        while (i < lines.size) {
+            val end = if (isFuelTitle(lines[i])) fuelAdEnd(lines, i) else null
+            if (end != null) i = end + 1 else out += lines[i++]
+        }
+        return out
+    }
+
+    /**
+     * Valor + endereço não basta na 99: precisa do botão Aceitar ou de um trecho com tempo E km. Com o
+     * "99 Abastece" na tela (lista de postos também tem tempo e km), do botão ou dos dois trechos.
+     */
+    override fun isOffer(texts: List<String>, fullLegs: Int, hasButton: Boolean): Boolean =
+        hasButton || fullLegs >= (if (texts.any(::isFuelTitle)) 2 else 1)
+
+    private fun isFuelTitle(line: String): Boolean =
+        line.length <= 30 && ParseUtils.fold(line).filter { it.isLetterOrDigit() }.contains("99abastece")
+
+    /** Última linha do anúncio (a distância do posto), ou null se ele não termina como um anúncio. */
+    private fun fuelAdEnd(lines: List<String>, title: Int): Int? {
+        for (i in title + 1..minOf(title + FUEL_AD_LINES, lines.lastIndex)) {
+            if (ParseUtils.isAcceptLine(lines[i], acceptKeywords) || ParseUtils.findDurations(lines[i]).isNotEmpty()) return null
+            if (ParseUtils.findDistances(lines[i]).isNotEmpty()) {
+                // "1,2 km" seguido de "4 min" é trecho de corrida, não a distância do posto.
+                val next = lines.getOrNull(i + 1)
+                return i.takeIf { next == null || ParseUtils.findDurations(next).isEmpty() }
+            }
+        }
+        return null
+    }
+
+    private const val FUEL_AD_LINES = 9
 }
 
 /**
@@ -168,6 +208,12 @@ abstract class BaseOfferParser(final override val platform: Platform) : OfferPar
     /** Se só existe UM par sem rótulo, ele é a viagem (true) ou a busca (false)? CALIBRAR. */
     protected open val singleUnlabeledLegIsTrip: Boolean = true
 
+    /** Tira da tela o que não é da oferta (anúncios do app) antes de ler. */
+    protected open fun prepare(lines: List<String>): List<String> = lines
+
+    /** Regra extra do app para ser oferta: [texts] = tela inteira, [fullLegs] = trechos com tempo e km. */
+    protected open fun isOffer(texts: List<String>, fullLegs: Int, hasButton: Boolean): Boolean = true
+
     // Entre tempo e distância de um mesmo par só pode haver sinais (nunca letras ou números):
     // "4 min (1,2 km)", "3 min · 0,9 km", e o que o OCR fizer do "•" ("6 min « 1.6 km", "29 minutos * 14.8 km").
     private val pairGap = Regex("""^[^\p{L}\d]{0,6}$""")
@@ -176,7 +222,8 @@ abstract class BaseOfferParser(final override val platform: Platform) : OfferPar
         val split = ParseUtils.splitLines(texts)
         // Árvore: textos repetidos (contentDescription do pai que repete os filhos) entram uma vez só.
         // OCR: não há repetição, e linhas iguais ("Porto Alegre" nos dois endereços) precisam ficar.
-        val all = if (fromOcr) split.map(ParseUtils::cleanOcrLine) else split.distinct()
+        val screen = if (fromOcr) split.map(ParseUtils::cleanOcrLine) else split.distinct()
+        val all = prepare(screen)
         val lines = if (scopeToOfferBlock) offerBlock(all, dedupe = !fromOcr) ?: return null else all
         if (requiresCardMarker && !hasCardMarker(lines)) return null
         val price = pickPrice(lines) ?: return null
@@ -199,6 +246,7 @@ abstract class BaseOfferParser(final override val platform: Platform) : OfferPar
         // precisa de um par completo (tempo + km) ou de um endereço.
         val fullLegs = legs.count { !it.partial }
         if (fullLegs == 0 && pickupAddress == null && dropoffAddress == null) return null
+        if (!isOffer(screen, fullLegs, lines.any(::isAcceptButton))) return null
         // Imagem tem mais ruído (mapa, outras telas): só é oferta com o botão de aceitar ou com os
         // dois trechos completos (busca + viagem).
         if (fromOcr && fullLegs < 2 && lines.none(::isAcceptButton)) return null
