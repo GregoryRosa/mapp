@@ -1277,7 +1277,7 @@ private fun RoutineSection(routine: Routine, profile: RoutineProfile, today: Loc
             "\"dia de folga\", com média própria; folga sem rodar é descanso e não conta. Salva na hora.",
         style = MaterialTheme.typography.bodySmall,
     )
-    OffDaysCalendar(routine, today) { d -> onRoutine(routine.toggle(d)) }
+    OffDaysCalendar(routine, today, onToggle = { d -> onRoutine(routine.toggle(d)) })
     val common = profile.common
     val off = profile.off
     Text(
@@ -1308,75 +1308,6 @@ private fun RoutineSection(routine: Routine, profile: RoutineProfile, today: Loc
 /** "6 h" / "10,5 h". */
 private fun hoursText(h: Double): String =
     if (h >= 9.95 || h % 1.0 < 0.05) "${Math.round(h)} h" else "%.1f h".format(h).replace('.', ',')
-
-/** Calendário do mês para marcar as folgas: toque = marca/desmarca; ‹ › troca o mês. */
-@Composable
-private fun OffDaysCalendar(routine: Routine, today: LocalDate, onToggle: (LocalDate) -> Unit) {
-    var shown by remember { mutableStateOf(YearMonth.from(today)) }
-    Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { shown = shown.minusMonths(1) }) { Text("‹") }
-            Text(
-                shown.month.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.forLanguageTag("pt-BR"))
-                    .replaceFirstChar { it.uppercase() } + " ${shown.year}",
-                Modifier.weight(1f),
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            TextButton(onClick = { shown = shown.plusMonths(1) }) { Text("›") }
-        }
-        Row(Modifier.fillMaxWidth()) {
-            listOf("S", "T", "Q", "Q", "S", "S", "D").forEach {
-                Text(
-                    it,
-                    Modifier.weight(1f),
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MappColors.TextDim,
-                )
-            }
-        }
-        val first = shown.atDay(1)
-        val cells: List<LocalDate?> = List(first.dayOfWeek.value - 1) { null } +
-            (1..shown.lengthOfMonth()).map { shown.atDay(it) }
-        cells.chunked(7).forEach { week ->
-            Row(Modifier.fillMaxWidth()) {
-                week.forEach { d ->
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .height(36.dp)
-                            .padding(2.dp)
-                            .then(
-                                if (d == null) Modifier else Modifier
-                                    .background(
-                                        if (d in routine.offDays) MappColors.Teal else Color.Transparent,
-                                        androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
-                                    )
-                                    .clickable { onToggle(d) },
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (d != null) {
-                            Text(
-                                d.dayOfMonth.toString(),
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = if (d == today) FontWeight.Bold else FontWeight.Normal,
-                                color = when {
-                                    d in routine.offDays -> MappColors.Navy
-                                    d == today -> MappColors.Teal
-                                    else -> MappColors.Text
-                                },
-                            )
-                        }
-                    }
-                }
-                repeat(7 - week.size) { Spacer(Modifier.weight(1f)) }
-            }
-        }
-    }
-}
 
 /**
  * Embaixo da meta mensal no 🚩 Metas (pedido do dono, 06/12/2026): o dia normal dele (média dos últimos 30

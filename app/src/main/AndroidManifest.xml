@@ -12,6 +12,8 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Remarcar o aviso da próxima data comemorativa depois de reiniciar o celular. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Assinatura mensal pela Google Play (Play Billing). -->
     <uses-permission android:name="com.android.vending.BILLING" />
 
@@ -91,6 +93,19 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/receipt_paths" />
         </provider>
+
+        <!-- Avisos das datas comemorativas (finance/HolidayAlerts): o alarme chega aqui com o app fechado;
+             reiniciar o celular, atualizar o app ou trocar a hora/fuso remarca o próximo. -->
+        <receiver
+            android:name=".finance.HolidayReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Leitor de ofertas (subagente leitor-ofertas) -->
         <service

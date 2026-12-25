@@ -34,7 +34,7 @@ class RoutineTest {
         assertFalse(r.copy(otherJob = false).isOff(dec(9))) // só Uber: nada é folga
         assertFalse(r.toggle(dec(9)).isOff(dec(9)))
         // Folga velha sai; as que vêm ficam.
-        assertEquals(setOf(dec(9)), r.copy(offDays = setOf(LocalDate.of(2026, 1, 2), dec(9))).pruned(dec(7)).offDays)
+        assertEquals(setOf(dec(9)), r.copy(offDays = setOf(LocalDate.of(2023, 1, 2), dec(9))).pruned(dec(7)).offDays)
     }
 
     @Test fun dia_comum_e_dia_de_folga_com_medias_proprias() {

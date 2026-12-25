@@ -31,7 +31,7 @@ object ShiftTracker {
     private const val KEY_LAST = "last"
     private const val KEY_HISTORY = "history"
     /** Jornadas guardadas no histórico (~1 ano de trabalho diário). */
-    private const val HISTORY_MAX = 400
+    internal const val HISTORY_MAX = 400
 
     private val _current = MutableStateFlow<Shift?>(null)
     private val _last = MutableStateFlow<Shift?>(null)
