@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Calculate
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -84,7 +85,13 @@ import br.com.mapp.ui.IconText
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun BackTopBar(title: String, onBack: () -> Unit, actions: @Composable RowScope.() -> Unit = {}) {
+internal fun BackTopBar(
+    title: String,
+    onBack: () -> Unit,
+    /** Ajustes da própria tela: ⚙ à direita do suporte, como na tela inicial. null = sem botão. */
+    onSettings: (() -> Unit)? = null,
+    actions: @Composable RowScope.() -> Unit = {},
+) {
     TopAppBar(
         title = { Text(title) },
         navigationIcon = {
@@ -96,6 +103,11 @@ internal fun BackTopBar(title: String, onBack: () -> Unit, actions: @Composable 
             actions()
             // Suporte em toda barra do topo (tarefa 17); some sozinho nas telas de suporte.
             SupportTopButton()
+            onSettings?.let {
+                IconButton(onClick = it) {
+                    Icon(Icons.Outlined.Settings, contentDescription = "Configurar", tint = MappColors.Teal)
+                }
+            }
         },
     )
 }

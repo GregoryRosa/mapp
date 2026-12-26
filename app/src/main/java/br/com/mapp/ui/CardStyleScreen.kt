@@ -128,17 +128,20 @@ import java.time.ZoneId
 import java.util.Locale
 import kotlin.math.roundToInt
 
-/** Espaço numa linha: [line] é um [CardLine] ou [AddressLine] (aba Card) ou um [NoticeLine] (aba Notificação). */
-private data class Slot(val line: Any, val index: Int)
+/**
+ * Espaço numa linha: [line] é um [CardLine] ou [AddressLine] (aba Card), um [NoticeLine] (aba Notificação)
+ * ou uma linha da lista de ofertas ([OfferListStyleScreen]).
+ */
+internal data class Slot(val line: Any, val index: Int)
 
 /** A linha de endereços do Card (itens [AddressItem], uma linha por ponto A, B, C…). */
 private object AddressLine
 
-/** Item sendo arrastado: [item] é um [CardMetric] ou um [NoticeItem]. */
-private data class Drag(val item: Any, val label: String, val from: Slot?, val pos: Offset)
+/** Item sendo arrastado: [item] é um [CardMetric], um [NoticeItem] ou um item da lista de ofertas. */
+internal data class Drag(val item: Any, val label: String, val from: Slot?, val pos: Offset)
 
 /** Arrastar com o dedo (segurar e arrastar): posição em coordenadas da raiz. */
-private class DragController {
+internal class DragController {
     var drag by mutableStateOf<Drag?>(null)
     var onDrop: (Drag) -> Unit = {}
     fun start(item: Any, label: String, from: Slot?, pos: Offset) { drag = Drag(item, label, from, pos) }
@@ -393,7 +396,7 @@ private fun OfferCardTab() {
  * linhas não têm buracos). Toque: põe o item selecionado ou tira o que está lá; segure: arrasta.
  */
 @Composable
-private fun SlotRow(
+internal fun SlotRow(
     line: Any,
     title: String,
     slots: Int,
@@ -440,7 +443,7 @@ private fun SlotRow(
 
 /** Itens que ainda não estão em nenhum espaço: toque para escolher, ou segure e arraste. */
 @Composable
-private fun AvailableCard(
+internal fun AvailableCard(
     items: List<Any>,
     labelOf: (Any) -> String,
     selected: Any?,
@@ -474,7 +477,7 @@ private fun AvailableCard(
 
 /** Item sendo arrastado, segue o dedo. */
 @Composable
-private fun DragGhost(ctl: DragController, rootOffset: Offset) {
+internal fun DragGhost(ctl: DragController, rootOffset: Offset) {
     val d = ctl.drag ?: return
     val density = LocalDensity.current
     val dx = with(density) { 48.dp.toPx() }

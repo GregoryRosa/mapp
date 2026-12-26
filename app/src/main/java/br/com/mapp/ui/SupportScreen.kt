@@ -298,7 +298,7 @@ internal fun ChatScreen(
 
     Scaffold(
         containerColor = Color.Transparent,
-        topBar = { BackTopBar(title, onBack, actions) },
+        topBar = { BackTopBar(title, onBack, actions = actions) },
     ) { pad ->
         Column(Modifier.fillMaxSize().padding(pad).imePadding()) {
             Text(

@@ -42,6 +42,7 @@ import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,31 +53,52 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import br.com.mapp.MappApp
+import br.com.mapp.core.card.AddressItem
+import br.com.mapp.core.card.AddressRow
+import br.com.mapp.core.card.OfferListAddress
+import br.com.mapp.core.card.OfferListCell
+import br.com.mapp.core.card.OfferListItem
+import br.com.mapp.core.card.OfferListLayout
+import br.com.mapp.core.card.OfferListValues
 import br.com.mapp.core.repo.OfferRecord
+import br.com.mapp.core.route.StopKind
 import br.com.mapp.core.shift.PeriodTotals
 import br.com.mapp.core.shift.ShiftTrip
 import br.com.mapp.core.model.Platform
 import br.com.mapp.core.trip.TripCapture
 import br.com.mapp.core.trip.TripDetails
+import br.com.mapp.overlay.OverlayPrefs
 import br.com.mapp.overlay.ShiftTracker
 import kotlinx.coroutines.launch
+import java.time.ZoneId
 import br.com.mapp.ui.GlassSurface
 import br.com.mapp.ui.IconText
+import br.com.mapp.ui.MappColors
 
 /** Ofertas que a aba "Todas" mostra de cara; o botão "Carregar mais" vai somando outro tanto. */
 private const val HISTORY_PAGE = 100
 
 @Composable
-fun HistoryScreen(onBack: () -> Unit) {
+fun HistoryScreen(onBack: () -> Unit, onSettings: () -> Unit) {
     val repos = MappApp.repos
     val context = LocalContext.current
+    // O que aparece em cada oferta (⚙); relido ao voltar da tela de ajustes.
+    val layout = remember { OverlayPrefs.offerListLayout(context) }
     // 0 = Aceitas hoje (padrão: o que importa na jornada), 1 = Todas as ofertas.
     var tab by rememberSaveable { mutableIntStateOf(0) }
     SupportTab(Routes.HISTORY, if (tab == 0) "Aceitas hoje" else "Todas")
@@ -176,7 +198,7 @@ fun HistoryScreen(onBack: () -> Unit) {
     }
 
     Scaffold(
-        topBar = { BackTopBar("Histórico de ofertas", onBack) },
+        topBar = { BackTopBar("Histórico de ofertas", onBack, onSettings = onSettings) },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
@@ -241,10 +263,10 @@ fun HistoryScreen(onBack: () -> Unit) {
                 items(list, key = { it.id }) { r ->
                     if (tab == 1) {
                         SwipeToDelete(onDelete = { delete(r) }, modifier = Modifier.animateItem()) {
-                            OfferCard(r, onToggleAccepted = { toggle(r) })
+                            OfferCard(r, layout, onToggleAccepted = { toggle(r) })
                         }
                     } else {
-                        OfferCard(r, onToggleAccepted = { toggle(r) })
+                        OfferCard(r, layout, onToggleAccepted = { toggle(r) })
                     }
                 }
                 // Veio o tanto que foi pedido: pode haver mais guardado.
@@ -320,37 +342,38 @@ private fun AcceptedSummaryCard(t: PeriodTotals) {
     }
 }
 
+/**
+ * Uma oferta da lista: as linhas e os endereços escolhidos em Ofertas → ⚙ ([OfferListLayout]). Tocar abre
+ * todos os detalhes — com os dois endereços inteiros, mesmo desligados na lista. [onToggleAccepted] null =
+ * prévia dos ajustes (sem o botão de marcar).
+ */
 @Composable
-private fun OfferCard(record: OfferRecord, onToggleAccepted: () -> Unit) {
+internal fun OfferCard(record: OfferRecord, layout: OfferListLayout, onToggleAccepted: (() -> Unit)?) {
     var expanded by rememberSaveable(record.id) { mutableStateOf(false) }
     val e = record.evaluated
     val raw = e.raw
     val m = e.metrics
+    val rows = remember(record, layout) {
+        OfferListValues.rows(e, record.accepted == true, layout, ZoneId.systemDefault())
+    }
     GlassSurface(Modifier.fillMaxWidth().clickable { expanded = !expanded }) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SignalDot(e.signal)
-                Text(raw.category ?: raw.platform.label, style = MaterialTheme.typography.labelLarge)
-                if (record.accepted == true) {
-                    IconText("✓ Aceita", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                }
-                Text(Format.brl(raw.price), fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                Text(Format.dayTime(raw.capturedAt), style = MaterialTheme.typography.bodySmall)
+                HeadLine(rows.firstOrNull().orEmpty(), Modifier.weight(1f))
                 Icon(
                     if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
                     contentDescription = if (expanded) "Recolher" else "Expandir",
                 )
             }
-            Text(
-                "${Format.perKm(m.perKm)} · ${Format.perHour(m.perHour)} · ${Format.km(m.totalKm)} · ${Format.minutes(m.totalMin)}",
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Text(
-                "${raw.pickupAddress ?: "Coleta ?"} → ${raw.dropoffAddress ?: "Destino ?"}",
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = if (expanded) Int.MAX_VALUE else 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            rows.drop(1).forEach { cells ->
+                FitText(cellsText(cells, " · "), MaterialTheme.typography.bodyMedium, Modifier.fillMaxWidth())
+            }
+            OfferListAddress.entries.forEach { which ->
+                val items = layout.address(which)
+                val shown = if (expanded && AddressItem.ADDRESS !in items) listOf(AddressItem.ADDRESS) + items else items
+                OfferListValues.address(e, which, shown)?.let { AddressLine(it, expanded) }
+            }
             if (expanded) {
                 Text(
                     "Busca: ${Format.km(raw.pickupKm)} / ${Format.minutes(raw.pickupMin)} · " +
@@ -367,10 +390,108 @@ private fun OfferCard(record: OfferRecord, onToggleAccepted: () -> Unit) {
                 } else {
                     e.reasons.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
                 }
-                TextButton(onClick = onToggleAccepted) {
-                    Text(if (record.accepted == true) "Desmarcar aceita" else "Marcar como aceita")
+                if (onToggleAccepted != null) {
+                    TextButton(onClick = onToggleAccepted) {
+                        Text(if (record.accepted == true) "Desmarcar aceita" else "Marcar como aceita")
+                    }
                 }
             }
         }
+    }
+}
+
+/** 1ª linha da oferta, ao lado da cor do semáforo; data ou hora no fim fica encostada à direita. */
+@Composable
+private fun HeadLine(cells: List<OfferListCell>, modifier: Modifier) {
+    val end = cells.lastOrNull()?.takeIf { cells.size > 1 && it.item.isWhen }
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FitText(
+            cellsText(if (end != null) cells.dropLast(1) else cells, "  ", head = true),
+            MaterialTheme.typography.bodyLarge,
+            Modifier.weight(1f),
+        )
+        end?.let { Text(it.text, style = MaterialTheme.typography.bodySmall, maxLines = 1, softWrap = false) }
+    }
+}
+
+/** Itens de uma linha num texto só; na 1ª linha ([head]) o valor fica maior e em negrito. */
+@Composable
+private fun cellsText(cells: List<OfferListCell>, separator: String, head: Boolean = false): AnnotatedString {
+    val accent = MaterialTheme.colorScheme.primary
+    return remember(cells, separator, head, accent) {
+        buildAnnotatedString {
+            cells.forEachIndexed { i, cell ->
+                if (i > 0) append(separator)
+                val small = if (head) 0.86.em else TextUnit.Unspecified
+                when (cell.item) {
+                    OfferListItem.PRICE -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(cell.text) }
+                    OfferListItem.KIND ->
+                        withStyle(SpanStyle(fontWeight = FontWeight.Medium, fontSize = small)) { append(cell.text) }
+                    OfferListItem.ACCEPTED -> {
+                        withStyle(SpanStyle(color = GreenSignal, fontSize = small)) { append(cell.text.take(1)) }
+                        withStyle(SpanStyle(color = accent, fontSize = small)) { append(cell.text.drop(1)) }
+                    }
+                    OfferListItem.EXCLUSIVE ->
+                        withStyle(SpanStyle(color = MappColors.Periwinkle, fontWeight = FontWeight.SemiBold, fontSize = small)) {
+                            append(cell.text)
+                        }
+                    else -> withStyle(SpanStyle(fontSize = small)) { append(cell.text) }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Texto numa linha só: se não couber, a letra diminui até [FIT_MIN] do tamanho (antes "R$ 10,08" quebrava
+ * no espaço e só o "R$" aparecia); daí em diante corta com "…".
+ */
+@Composable
+private fun FitText(text: AnnotatedString, style: TextStyle, modifier: Modifier = Modifier) {
+    var scale by remember(text) { mutableFloatStateOf(1f) }
+    var ready by remember(text) { mutableStateOf(false) }
+    Text(
+        text,
+        modifier = modifier.drawWithContent { if (ready) drawContent() },
+        style = style.copy(fontSize = style.fontSize * scale),
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Ellipsis,
+        onTextLayout = { r ->
+            val natural = r.multiParagraph.intrinsics.maxIntrinsicWidth
+            val room = r.layoutInput.constraints.maxWidth
+            if (natural > room && scale > FIT_MIN) {
+                scale = (scale * room / natural * 0.98f).coerceAtLeast(FIT_MIN)
+            } else {
+                ready = true
+            }
+        },
+    )
+}
+
+private const val FIT_MIN = 0.65f
+
+/** Letra do ponto (A coleta, B destino), endereço — cortado com "…" fechado — e distância/tempo sempre inteiros. */
+@Composable
+private fun AddressLine(row: AddressRow, expanded: Boolean) {
+    val style = MaterialTheme.typography.bodySmall
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            row.letter,
+            style = style,
+            fontWeight = FontWeight.Bold,
+            color = if (row.kind == StopKind.PICKUP) GreenSignal else RedSignal,
+        )
+        row.cells.firstOrNull { it.item == AddressItem.ADDRESS }?.let {
+            Text(
+                it.text,
+                Modifier.weight(1f, fill = false),
+                style = style,
+                maxLines = if (expanded) Int.MAX_VALUE else 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        val leg = row.cells.filter { it.item != AddressItem.ADDRESS }.joinToString(" · ") { it.text }
+        if (leg.isNotEmpty()) Text(leg, style = style, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
     }
 }
