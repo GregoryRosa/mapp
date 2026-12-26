@@ -6,6 +6,7 @@ import br.com.mapp.core.bus.OfferBus
 import br.com.mapp.core.copilot.AutoStart
 import br.com.mapp.core.copilot.AutoStartAction
 import br.com.mapp.core.copilot.AutoStartWait
+import br.com.mapp.core.copilot.OnlineApps
 import br.com.mapp.core.copilot.OnlineState
 import br.com.mapp.core.copilot.RideOnline
 import br.com.mapp.core.model.Platform
@@ -22,7 +23,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 /**
- * Copiloto automático: Uber aberta com "Você está online" / "Procurando viagens" na tela → o copiloto liga
+ * Copiloto automático: Uber aberta com "Você está online" / "Procurando viagens", ou 99 em "Buscando", → o copiloto liga
  * sozinho.
  *
  * Fica fora do [OverlayService] porque é justamente quando ele está parado que precisa agir: escuta o
@@ -36,7 +37,7 @@ import java.time.format.DateTimeFormatter
 object CopilotAutoStart {
 
     /** Último resultado, para os Ajustes. [onlineAt] 0 = nenhuma tela inicial da Uber lida desde que o MApp abriu. */
-    data class Status(val onlineAt: Long = 0L, val state: OnlineState? = null, val note: String? = null)
+    data class Status(val onlineAt: Long = 0L, val state: OnlineState? = null, val note: String? = null, val platform: Platform = Platform.UBER)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var started = false
@@ -44,6 +45,7 @@ object CopilotAutoStart {
     private var lastTryAt = 0L
     /** Última leitura da tela inicial de cada app (online ou offline): a pausa acaba com a Uber longe. */
     private val lastSeenAt = HashMap<Platform, Long>()
+    private val apps = OnlineApps()
     /** Último motivo já escrito no Registro (não repete a cada leitura). */
     private var lastLogged: String? = null
 
@@ -72,7 +74,10 @@ object CopilotAutoStart {
     /** Main thread. */
     private fun onOnline(ctx: Context, event: RideOnline) {
         val now = System.currentTimeMillis()
-        val seenBefore = lastSeenAt[event.platform] ?: 0L
+        // Parado à mão vale para os dois apps: abrir a 99 com a Uber em uso não acaba a pausa.
+        val seenBefore = lastSeenAt.values.maxOrNull() ?: 0L
+        apps.read(event, now)
+        if (event.state == OnlineState.OFFLINE && apps.otherOnline(event.platform, now)) return
         lastSeenAt[event.platform] = now
         val enabled = OverlayPrefs.isAutoStartOn(ctx)
         val running = OverlayService.running.value
@@ -86,7 +91,7 @@ object CopilotAutoStart {
             now = now,
             lastSeenAt = seenBefore,
         )
-        _status.value = Status(now, event.state, _status.value.note)
+        _status.value = Status(now, event.state, _status.value.note, event.platform)
         when (action) {
             AutoStartAction.NONE -> {
                 if (event.state != OnlineState.ONLINE) return
@@ -96,7 +101,7 @@ object CopilotAutoStart {
                         ctx,
                         "${event.platform.label} online, mas o copiloto está pausado: você parou à mão às " +
                             "${clock(snoozedAt)}. Liga sozinho quando ficar offline e online, ou depois de " +
-                            "${AutoStart.AWAY_MS / 60_000} min sem abrir a Uber.",
+                            "${AutoStart.AWAY_MS / 60_000} min sem abrir a Uber nem a 99.",
                     )
                     AutoStartWait.DISABLED -> note(ctx, "${event.platform.label} online, mas a chave Ligar sozinho está desligada")
                     AutoStartWait.RUNNING, AutoStartWait.RETRY, null -> Unit
@@ -112,7 +117,7 @@ object CopilotAutoStart {
                 // Pausa que acabou por a Uber ter ficado longe: zera para não contar de novo.
                 if (snoozedAt > 0L) {
                     OverlayPrefs.setAutoStartSnoozedAt(ctx, 0L)
-                    TripLog.add(ctx, "▷ Pausa do copiloto automático acabou: Uber longe da tela por mais de ${AutoStart.AWAY_MS / 60_000} min")
+                    TripLog.add(ctx, "▷ Pausa do copiloto automático acabou: Uber e 99 longe da tela por mais de ${AutoStart.AWAY_MS / 60_000} min")
                 }
                 // "Aberto" = a tela da Uber na frente (não só a bolha dela por cima de outro app).
                 val onScreen = OfferAccessibilityService.rideAppOnScreen()

@@ -287,9 +287,11 @@ class OverlayService : LifecycleService() {
         val offlinePause = OfflineShiftPause(this, ridesOpen = { matcher.openRides }, notify = { tripToast(it) })
         lifecycleScope.launch { OfferBus.rideOnline.collect { preload.await(); offlinePause.onOnline(it) } }
         lifecycleScope.launch { OfferBus.evaluated.collect { if (it != null) offlinePause.onActivity() } }
-        // Rodando na 99 com a Uber offline (também parado em "Buscando"): o prazo da pausa recomeça.
+        // Em corrida em outro app com a Uber offline: o prazo da pausa recomeça.
         lifecycleScope.launch {
-            OfferBus.tripStages.collect { if (it.platform != null && it.platform != Platform.UBER) offlinePause.onActivity() }
+            OfferBus.tripStages.collect {
+                if (it.platform != null && it.platform != Platform.UBER && it.stage != TripStage.IDLE) offlinePause.onActivity()
+            }
         }
         lifecycleScope.launch {
             ShiftTracker.current(this@OverlayService).collect { offlinePause.onShiftChanged(it?.paused == false, it != null) }

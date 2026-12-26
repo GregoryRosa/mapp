@@ -1,6 +1,7 @@
 package br.com.mapp.overlay
 
 import android.content.Context
+import br.com.mapp.core.copilot.OnlineApps
 import br.com.mapp.core.copilot.OnlineState
 import br.com.mapp.core.copilot.RideOnline
 import br.com.mapp.core.model.Platform
@@ -11,7 +12,7 @@ import br.com.mapp.core.shift.ShiftMath
 import br.com.mapp.finance.Format
 
 /**
- * Pausa a jornada sozinha depois de X minutos offline na Uber (tela inicial → *Pausar a jornada
+ * Pausa a jornada sozinha depois de X minutos offline — na Uber e na 99: online em uma delas não pausa — (tela inicial → *Pausar a jornada
  * offline*) — **só o relógio**: km do GPS e custo continuam contando — e retoma quando fica online de
  * novo. Regras em `core/shift/OfflinePause`.
  *
@@ -23,26 +24,34 @@ class OfflineShiftPause(
     private val ridesOpen: () -> Int,
     private val notify: (String) -> Unit,
 ) {
-    private var lastState: OnlineState? = null
+    private val apps = OnlineApps()
+    /** App que ficou offline por último (o que a marca e os avisos citam). */
+    private var lastApp: Platform = Platform.UBER
     private var mark: OfflineMark? = null
 
-    /** Coleta do `OfferBus.rideOnline`: online/offline lido na tela inicial da Uber. */
+    /** Coleta do `OfferBus.rideOnline`: online/offline lido na tela inicial da Uber ou da 99. */
     fun onOnline(reading: RideOnline) {
-        if (reading.platform != Platform.UBER) return
-        val was = lastState
-        lastState = reading.state
         val now = System.currentTimeMillis()
+        val wentOffline = apps.read(reading, now)
         when (reading.state) {
             OnlineState.ONLINE -> {
-                mark = null
+                if (reading.platform != Platform.UBER && mark != null && apps.isOffline(Platform.UBER)) {
+                    // Offline na Uber e rodando na 99: o prazo fica guardado e recomeça ([tick]), para valer
+                    // se a 99 for fechada sem passar pela tela offline.
+                    lastApp = Platform.UBER
+                    onActivity()
+                } else {
+                    mark = null
+                }
                 resumeIfPaused()
             }
             OnlineState.OFFLINE -> {
                 val minutes = OverlayPrefs.offlinePauseMinutes(ctx)
                 // Só a troca online → offline marca: ▶ à mão estando offline não pausa de novo.
-                if (was == OnlineState.ONLINE && minutes > OfflinePause.OFF) {
+                if (wentOffline && minutes > OfflinePause.OFF) {
                     mark = OfflinePause.mark(ShiftTracker.current(ctx).value, now)
-                    if (mark != null) TripLog.add(ctx, "⏸ Uber offline: o tempo da jornada pausa sozinho em $minutes min se continuar offline")
+                    lastApp = reading.platform
+                    if (mark != null && !apps.otherOnline(lastApp, now)) TripLog.add(ctx, "⏸ ${lastApp.label} offline: o tempo da jornada pausa sozinho em $minutes min se continuar offline")
                 }
                 tick(now)
             }
@@ -57,6 +66,8 @@ class OfflineShiftPause(
 
     /** A cada ~15 s com o copiloto ligado (o motorista pode fechar a Uber depois de ficar offline). */
     fun tick(now: Long = System.currentTimeMillis()) {
+        // Online no outro app: continua trabalhando, o prazo só começa quando ficar offline nos dois.
+        if (mark != null && apps.otherOnline(lastApp, now)) onActivity()
         val m = mark ?: return
         val shift = ShiftTracker.current(ctx).value
         val rideOpen = ridesOpen() > 0 || shift?.pendingTrip != null
@@ -70,7 +81,7 @@ class OfflineShiftPause(
                 OverlayPrefs.setOfflinePausedShift(ctx, step.shift.startedAt)
                 val at = Format.time(m.since)
                 val minutes = ShiftMath.num(((now - m.since) / 60_000.0), 0)
-                notify("⏸ Tempo da jornada pausado: offline na Uber desde $at. Km e custos continuam contando; volta sozinha quando você ficar online")
+                notify("⏸ Tempo da jornada pausado: offline desde $at. Km e custos continuam contando; volta sozinha quando você ficar online")
                 TripLog.add(ctx, "⏸ Jornada pausada sozinha (só o tempo): offline desde $at ($minutes min); tempo conta até $at, km e custos continuam")
             }
         }
@@ -87,6 +98,6 @@ class OfflineShiftPause(
         OverlayPrefs.setOfflinePausedShift(ctx, 0L)
         ShiftTracker.start(ctx)
         notify("▶ Jornada retomada sozinha: você ficou online")
-        TripLog.add(ctx, "▶ Uber online: jornada retomada sozinha (tinha pausado por offline)")
+        TripLog.add(ctx, "▶ Online: jornada retomada sozinha (tinha pausado por offline)")
     }
 }

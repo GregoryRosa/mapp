@@ -81,11 +81,11 @@ object TripScreens {
     }
 
     /**
-     * Tela inicial da 99 (print de 25/12/2026): barra de baixo só com "Buscando". A linha inteira tem de
+     * Tela inicial da 99: barra de baixo só com "Buscando" (online) ou "Conectar" (offline, 26/12/2026). A linha inteira tem de
      * ser a palavra, e a navegação da 99 ("Chegada prevista: 19:30") nunca é tela inicial.
      */
     private fun isNinetyNineIdle(keys: List<String>): Boolean =
-        keys.any { it == "buscando" } && keys.none { it.contains("chegadaprevista") }
+        keys.any { it == "buscando" || it == "conectar" } && keys.none { it.contains("chegadaprevista") }
 
     /**
      * Distância até a busca/destino que a tela mostra ("2 min · 0,9 km"); ignora R$/km. Vale a que
