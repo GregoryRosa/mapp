@@ -48,32 +48,51 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** Resultado do botão "Puxar da Uber". */
-internal enum class UberPull { STARTED, READER_OFF, NO_UBER }
+/** Resultado do botão "Puxar da Uber" / "Puxar da 99". */
+internal enum class TripPull { STARTED, READER_OFF, NO_APP }
 
 /**
- * "Puxar da Uber": o leitor passa a esperar a tela "Detalhes da viagem" ([TripCapture]) e a Uber abre
+ * "Puxar da Uber/99": o leitor passa a esperar a tela de detalhes ([TripCapture]) e o app abre
  * onde estava (como tocar no ícone dela). O motorista abre a viagem; o MApp lê, volta sozinho e mostra
- * o formulário preenchido. Nada é tocado na tela da Uber.
+ * o formulário preenchido. Nada é tocado na tela do app.
  */
-internal fun pullFromUber(ctx: Context): UberPull {
-    if (!ReaderStatus.state.value.connected) return UberPull.READER_OFF
-    val launch = ctx.packageManager.getLaunchIntentForPackage(Platform.UBER.packageName) ?: return UberPull.NO_UBER
+internal fun pullTrip(ctx: Context, platform: Platform): TripPull {
+    if (!ReaderStatus.state.value.connected) return TripPull.READER_OFF
+    val launch = ctx.packageManager.getLaunchIntentForPackage(platform.packageName) ?: return TripPull.NO_APP
     TripCapture.arm(System.currentTimeMillis())
     return try {
         ctx.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        UberPull.STARTED
+        TripPull.STARTED
     } catch (e: Exception) {
         TripCapture.cancel()
-        UberPull.NO_UBER
+        TripPull.NO_APP
     }
 }
 
-internal fun UberPull.message(): String = when (this) {
-    UberPull.STARTED ->
-        "Na Uber, abra a viagem (Ganhos → toque na viagem). O MApp lê a tela Detalhes da viagem e volta sozinho."
-    UberPull.READER_OFF -> "Leitor de corridas desligado: ligue a Acessibilidade do MApp ou digite a viagem."
-    UberPull.NO_UBER -> "App da Uber (motorista) não encontrado: digite a viagem."
+internal fun TripPull.message(platform: Platform): String = when (this) {
+    TripPull.STARTED ->
+        if (platform == Platform.NINETY_NINE) "Na 99, abra a corrida até a tela Detalhes da corrida. O MApp lê e volta sozinho."
+        else "Na Uber, abra a viagem (Ganhos → toque na viagem). O MApp lê a tela Detalhes da viagem e volta sozinho."
+    TripPull.READER_OFF -> "Leitor de corridas desligado: ligue a Acessibilidade do MApp ou digite a viagem."
+    TripPull.NO_APP -> "App da ${platform.label} (motorista) não encontrado: digite a viagem."
+}
+
+/**
+ * Viagem lida sem data (a tela da 99 não mostra data nem endereços): completa com a oferta gravada dela
+ * ([ManualTrip.guess]). Sem oferta, a data fica vazia para o motorista preencher.
+ */
+internal suspend fun completeTrip(d: TripDetails): TripDetails {
+    if (d.atMillis != null) return d
+    val now = System.currentTimeMillis()
+    val seen = orDefault(emptyList()) {
+        MappApp.repos.offers.between(now - ManualTrip.GUESS_DAYS * 24 * 60 * 60_000L, now + 1).first()
+    }
+    val raw = ManualTrip.guess(d, seen)?.evaluated?.raw ?: return d
+    return d.copy(
+        atMillis = raw.capturedAt,
+        pickup = d.pickup ?: raw.pickupAddress,
+        dropoff = d.dropoff ?: raw.dropoffAddress,
+    )
 }
 
 /**
@@ -130,21 +149,23 @@ private suspend fun <T> orDefault(default: T, block: suspend () -> T): T =
 private const val GEOCODE_MS = 4_000L
 
 /**
- * Formulário da viagem inserida à mão. [fromUber] = veio lida da tela da Uber (só conferir). Avisa se a
+ * Formulário da viagem inserida à mão. [fromApp] = veio lida da tela da Uber (só conferir). Avisa se a
  * viagem já está no histórico: aceita (inserir de novo conta em dobro) ou vista sem marcar (marca ela).
  */
 @Composable
 internal fun ManualTripDialog(
     initial: TripDetails,
-    fromUber: Boolean,
+    fromApp: Boolean,
     onDismiss: () -> Unit,
-    onPull: () -> Unit,
+    onPull: (Platform) -> Unit,
     onSave: (TripDetails, Long, OfferRecord?) -> Unit,
 ) {
     var platform by remember { mutableStateOf(initial.platform) }
     var category by remember { mutableStateOf(initial.category.orEmpty()) }
     var date by remember {
-        mutableStateOf(ManualTrip.formatDateTime(initial.atMillis ?: System.currentTimeMillis()))
+        // Lida do app sem data: fica vazia — "agora" poria a corrida na hora errada sem ninguém notar.
+        val start = initial.atMillis ?: System.currentTimeMillis().takeUnless { fromApp }
+        mutableStateOf(start?.let { ManualTrip.formatDateTime(it) }.orEmpty())
     }
     var price by remember { mutableStateOf(Format.input(initial.price)) }
     var km by remember { mutableStateOf(Format.input(initial.km)) }
@@ -180,15 +201,23 @@ internal fun ManualTripDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    if (fromUber) {
+                    if (fromApp && initial.platform == Platform.NINETY_NINE) {
+                        if (initial.atMillis == null) {
+                            "Lido da tela Detalhes da corrida da 99, que não mostra a data. Preencha a data e a hora."
+                        } else {
+                            "Lido da tela Detalhes da corrida da 99. Ela não mostra a data nem os endereços: " +
+                                "peguei os da oferta de mesmo valor que o MApp viu. Confira antes de inserir."
+                        }
+                    } else if (fromApp) {
                         "Lido da tela Detalhes da viagem da Uber. Confira e toque em Inserir."
                     } else {
                         "Viagem que o MApp não pegou. Entra no histórico como aceita e na jornada do horário."
                     },
                     style = MaterialTheme.typography.bodySmall,
                 )
-                if (!fromUber) {
-                    TextButton(onClick = onPull) { IconText("📲 Puxar os dados da Uber") }
+                if (!fromApp) {
+                    val source = if (platform == Platform.NINETY_NINE) platform else Platform.UBER
+                    TextButton(onClick = { onPull(source) }) { IconText("📲 Puxar os dados da ${source.label}") }
                 }
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Platform.entries.forEach { p ->
@@ -198,7 +227,7 @@ internal fun ManualTripDialog(
                 OutlinedTextField(
                     value = category,
                     onValueChange = { category = it },
-                    label = { Text("Tipo (UberX, Comfort, Electric…)") },
+                    label = { Text("Tipo (UberX, Electric, Plus…)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )

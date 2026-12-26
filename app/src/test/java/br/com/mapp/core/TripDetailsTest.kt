@@ -180,4 +180,55 @@ class TripDetailsTest {
         assertEquals(ManualTrip.TAG, raw.rawText)
         assertNotNull(raw.dropoffAddress)
     }
+
+    // ------------------------------------------------------------------ 99 (print de 26/12/2026)
+
+    private val tree99 = listOf(
+        "Detalhes da corrida", "Você ganhou", "R$14,30", "Duração", "10m7s", "Distância", "4,5 km",
+        "Tipo de corrida", "Plus", "Método de pagamento", "Online", "Seus ganhos", "Fare", "R$14,30", "Total", "R$14,30",
+        "Pago pelo passageiro", "Total", "R$17,30", "Taxa99", "Total", "-R$3,00",
+    )
+
+    @Test fun le_a_tela_da_99() {
+        // Pela imagem: rótulos e valores lado a lado, título coberto pelo ícone "M".
+        val ocr99 = listOf("etalhes da corrida", "Você ganhou", "R$14,30", "Duração", "Distância", "10m7s 4,5 km", "Tipo de corrida Plus") + tree99.drop(9)
+        val semTitulo = tree99.drop(1)
+        for ((lines, ocr) in listOf(tree99 to false, ocr99 to true, semTitulo to true)) {
+            val d = TripDetailsScreen.read(Platform.NINETY_NINE, lines, fromOcr = ocr, zone = zone)!!
+            assertEquals(Platform.NINETY_NINE, d.platform)
+            assertEquals(14.30, d.price!!, 1e-9)
+            assertEquals(4.5, d.km!!, 1e-9)
+            assertEquals(607, d.seconds)
+            assertEquals(10, d.minutes)
+            assertEquals("Plus", d.category)
+            assertNull(d.atMillis)
+            assertNull(d.pickup)
+            assertTrue(d.complete)
+        }
+        fun read(vararg change: Pair<String, String>) =
+            TripDetailsScreen.read(Platform.NINETY_NINE, tree99.map { t -> change.toMap()[t] ?: t }, zone = zone)!!
+        assertEquals(3900, read("10m7s" to "1h5m").seconds)
+        assertEquals(12 * 60, read("10m7s" to "12m").seconds)
+        assertEquals(607, read("10m7s" to "10m75").seconds) // OCR leu o "s" como "5"
+        assertEquals("Pop", read("Plus" to "99Pop").category)
+        // Tela da 99 não vale para a Uber; outras telas da 99 não valem.
+        assertNull(TripDetailsScreen.read(Platform.UBER, tree99, zone = zone))
+        assertNull(TripDetailsScreen.read(Platform.NINETY_NINE, listOf("R$14,30", "Conectar"), zone = zone))
+    }
+
+    @Test fun viagem_da_99_sem_data_acha_a_oferta() {
+        val d = TripDetailsScreen.read(Platform.NINETY_NINE, tree99, zone = zone)!!
+        val n99 = Platform.NINETY_NINE
+        fun km(r: OfferRecord, km: Double) = r.copy(evaluated = r.evaluated.copy(raw = r.evaluated.raw.copy(tripKm = km)))
+        val offers = listOf(
+            km(record(1, 14.30, 100, n99), 4.5),
+            km(record(2, 14.30, 200, n99), 4.6),
+            km(record(3, 14.30, 300, n99), 9.0), // mesmo valor, outra corrida
+            km(record(4, 14.30, 400), 4.5), // Uber
+            km(record(5, 14.30, 500, n99, accepted = true), 4.5), // já contada
+        )
+        assertEquals(2L, ManualTrip.guess(d, offers)?.id)
+        assertEquals(5L, ManualTrip.guess(d, offers.takeLast(1))?.id)
+        assertNull(ManualTrip.guess(d, offers.subList(2, 4)))
+    }
 }
