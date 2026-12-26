@@ -203,7 +203,7 @@ class TripDetailsTest {
             assertEquals("Plus", d.category)
             assertNull(d.atMillis)
             assertNull(d.pickup)
-            assertTrue(d.complete)
+            assertFalse(d.complete) // a data está no fim da tela
         }
         fun read(vararg change: Pair<String, String>) =
             TripDetailsScreen.read(Platform.NINETY_NINE, tree99.map { t -> change.toMap()[t] ?: t }, zone = zone)!!
@@ -230,5 +230,68 @@ class TripDetailsTest {
         assertEquals(2L, ManualTrip.guess(d, offers)?.id)
         assertEquals(5L, ManualTrip.guess(d, offers.takeLast(1))?.id)
         assertNull(ManualTrip.guess(d, offers.subList(2, 4)))
+    }
+
+    private val pickup99 = "Avenida Bpo. João Scalabrini, Jardim Itu, Porto Alegre - RS"
+    private val dropoff99 = "Hospital Nossa Senhora da Conceição - Avenida Francisco Trein, Cristo Redentor, Porto Al"
+
+    // O fim da mesma tela, depois de rolar (print de 26/12/2026).
+    private val end99 = listOf(
+        "Detalhes da corrida", "Total", "R$17,30", "Taxa99", "Total", "-R$3,00", "Detalhes da corrida", "Eduarda",
+        "26/12/2026 06:45:44", pickup99, dropoff99, "Atalhos do teclado", "Dados cartográficos ©2026 Google", "Termos",
+    )
+    private val endOcr99 = end99.take(9) + listOf(
+        "Avenida Bpo. João Scalabrini, Jardim Itu, Porto", "Alegre - RS",
+        "Hospital Nossa Senhora da Conceição - Avenida", "Francisco Trein, Cristo Redentor, Porto Al",
+        "Aeroporto", "SARANDI", "SANTA ROSA", "Internacional", "Parque", "Google", "Atalhos do teclado",
+    )
+
+    @Test fun le_a_data_e_os_enderecos_no_fim_da_tela_da_99() {
+        for ((lines, ocr) in listOf(end99 to false, endOcr99 to true)) {
+            val d = TripDetailsScreen.read(Platform.NINETY_NINE, lines, fromOcr = ocr, zone = zone)!!
+            assertNull(d.price) // nunca o pago pelo passageiro nem a taxa
+            assertEquals(at(2026, 12, 26, 6, 45), d.atMillis)
+            assertEquals(pickup99, d.pickup)
+            assertEquals(dropoff99, d.dropoff)
+            assertTrue(d.stops.isEmpty())
+        }
+        // 1ª linha coberta pelo ícone "M": o pedaço que sobra não vira endereço.
+        val covered = TripDetailsScreen.read(Platform.NINETY_NINE, endOcr99 - endOcr99[9], fromOcr = true, zone = zone)!!
+        assertNull(covered.pickup)
+        assertEquals(dropoff99, covered.dropoff)
+        // Texto inteiro de uma vez (partes fora da vista entregues pelo app).
+        val whole = TripDetailsScreen.read(Platform.NINETY_NINE, tree99 + end99.drop(6), zone = zone)!!
+        assertTrue(whole.complete)
+        assertEquals(14.30, whole.price!!, 1e-9)
+    }
+
+    @Test fun captura_da_99_junta_o_topo_e_o_fim() {
+        val top = TripDetailsScreen.read(Platform.NINETY_NINE, tree99, zone = zone)!!
+        val end = TripDetailsScreen.read(Platform.NINETY_NINE, endOcr99, fromOcr = true, zone = zone)!!
+        TripCapture.arm(0)
+        assertFalse(TripCapture.offer(top, 100))
+        assertFalse(TripCapture.takeScrollHint(200))
+        assertFalse(TripCapture.offer(top, 2_000))
+        assertTrue(TripCapture.takeScrollHint(2_000))
+        assertFalse(TripCapture.takeScrollHint(2_100)) // avisa uma vez só
+        assertTrue(TripCapture.offer(end, 6_000))
+        val d = TripCapture.consume()!!
+        assertEquals(14.30, d.price!!, 1e-9)
+        assertEquals(at(2026, 12, 26, 6, 45), d.atMillis)
+        assertEquals(pickup99, d.pickup)
+        assertEquals("Plus", d.category)
+
+        // Não rolou: entrega sem a data depois da espera.
+        TripCapture.arm(0)
+        assertFalse(TripCapture.offer(top, 100))
+        assertTrue(TripCapture.offer(top, 100 + TripCapture.SCROLL_WAIT_MS))
+        assertNull(TripCapture.consume()!!.atMillis)
+
+        // Abriu outra corrida no meio: não mistura.
+        TripCapture.arm(0)
+        assertFalse(TripCapture.offer(top.copy(price = 9.9, km = 1.0), 100))
+        assertFalse(TripCapture.offer(top, 1_000))
+        assertTrue(TripCapture.offer(end, 2_000))
+        assertEquals(4.5, TripCapture.consume()!!.km!!, 1e-9)
     }
 }

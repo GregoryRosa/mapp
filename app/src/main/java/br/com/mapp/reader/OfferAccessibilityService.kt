@@ -14,6 +14,7 @@ import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import android.widget.Toast
 import br.com.mapp.core.accept.RateScreen
 import br.com.mapp.core.bus.OfferBus
 import br.com.mapp.core.copilot.OnlineScreen
@@ -282,7 +283,10 @@ class OfferAccessibilityService : AccessibilityService() {
         RateScreen.read(platform, texts)?.let { OfferBus.publishUberRates(it) }
         // "Puxar da Uber" (Ofertas → Inserir viagem): tela "Detalhes da viagem" vira o formulário no MApp.
         if (TripCapture.isArmed(System.currentTimeMillis())) {
-            TripDetailsScreen.read(platform, texts)?.let(::onTripDetails)
+            // A tela da 99 é comprida: tenta também os textos fora da vista (se o app os entregar, não
+            // precisa rolar até a data e os endereços).
+            val all = if (platform == Platform.NINETY_NINE) collectTexts(platform.packageName, hidden = true) else texts
+            TripDetailsScreen.read(platform, all)?.let(::onTripDetails)
         }
 
         return if (platform == lastPlatform && texts == lastTexts) {
@@ -340,7 +344,13 @@ class OfferAccessibilityService : AccessibilityService() {
      * volta como tocar no ícone dele — a tela de Ofertas abre o formulário preenchido.
      */
     private fun onTripDetails(details: TripDetails) {
-        if (!TripCapture.offer(details, System.currentTimeMillis())) return
+        val now = System.currentTimeMillis()
+        if (!TripCapture.offer(details, now)) {
+            if (TripCapture.takeScrollHint(now)) handler.post {
+                Toast.makeText(this, "Role até o fim da tela: o MApp pega a data e os endereços", Toast.LENGTH_LONG).show()
+            }
+            return
+        }
         handler.post {
             safely {
                 val launch = packageManager.getLaunchIntentForPackage(packageName) ?: return@safely
@@ -802,7 +812,8 @@ class OfferAccessibilityService : AccessibilityService() {
     // ------------------------------------------------------------------ leitura da árvore
 
     /** Textos visíveis (text e contentDescription) das janelas do pacote, em ordem de leitura. */
-    private fun collectTexts(packageName: String): List<String> {
+    /** [hidden] = também os textos fora da vista (rolagem). */
+    private fun collectTexts(packageName: String, hidden: Boolean = false): List<String> {
         val out = ArrayList<String>(64)
         val seenWindows = HashSet<Int>()
         val budget = intArrayOf(MAX_NODES)
@@ -811,7 +822,7 @@ class OfferAccessibilityService : AccessibilityService() {
             try {
                 if (root.packageName?.toString() == packageName) {
                     seenWindows += root.windowId
-                    collect(root, out, 0, budget)
+                    collect(root, out, 0, budget, hidden = hidden)
                 }
             } finally {
                 recycle(root)
@@ -834,7 +845,7 @@ class OfferAccessibilityService : AccessibilityService() {
                 if (pkg != null) windowPackages[window.id] = pkg
                 if (root.windowId !in seenWindows && pkg == packageName) {
                     seenWindows += root.windowId
-                    collect(root, out, 0, budget)
+                    collect(root, out, 0, budget, hidden = hidden)
                 }
             } finally {
                 recycle(root)
@@ -850,10 +861,11 @@ class OfferAccessibilityService : AccessibilityService() {
         depth: Int,
         budget: IntArray,
         refresh: Boolean = false,
+        hidden: Boolean = false,
     ) {
         if (depth > MAX_DEPTH || budget[0]-- <= 0) return
         if (refresh && !node.refresh()) return
-        if (node.isVisibleToUser) {
+        if (hidden || node.isVisibleToUser) {
             val text = node.text?.toString()?.trim()
             if (!text.isNullOrEmpty()) out += text
             val desc = node.contentDescription?.toString()?.trim()
@@ -862,7 +874,7 @@ class OfferAccessibilityService : AccessibilityService() {
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
             try {
-                collect(child, out, depth + 1, budget, refresh)
+                collect(child, out, depth + 1, budget, refresh, hidden)
             } finally {
                 recycle(child)
             }
