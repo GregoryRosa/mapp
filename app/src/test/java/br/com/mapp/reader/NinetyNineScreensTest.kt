@@ -1,5 +1,9 @@
 package br.com.mapp.reader
 
+import br.com.mapp.core.copilot.OnlineApps
+import br.com.mapp.core.copilot.OnlineScreen
+import br.com.mapp.core.copilot.OnlineState
+import br.com.mapp.core.copilot.RideOnline
 import br.com.mapp.core.model.Platform
 import br.com.mapp.core.model.TripStage
 import br.com.mapp.core.model.RawOffer
@@ -11,6 +15,7 @@ import br.com.mapp.reader.parser.NinetyNineTrip
 import br.com.mapp.reader.parser.TripStageTracker
 import br.com.mapp.reader.parser.TripScreens
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -257,5 +262,44 @@ class NinetyNineScreensTest {
         p.offer("a", 0)
         p.see(riding, 9 * min); p.see(rating, 18 * min)
         assertEquals(listOf("conta a", "embarcou", "fim"), p.log)
+    }
+
+    // ------------------------------------------------------------------ offline (print de 26/12/2026)
+
+    private val offline = listOf(
+        "R$14,30", "RIO BRANCO", "Aeroporto Internacional Salgad...", "Av. Ceará", "Deseja", "adicionar c...", "Compartilhar", "Conectar",
+    )
+
+    @Test
+    fun `Conectar e offline, Buscando e online`() {
+        assertEquals(OnlineState.OFFLINE, OnlineScreen.detect(Platform.NINETY_NINE, offline))
+        assertEquals(OnlineState.ONLINE, OnlineScreen.detect(Platform.NINETY_NINE, home))
+        assertNull(OnlineScreen.detect(Platform.NINETY_NINE, home + offline))
+        for (s in listOf(real, pickup, waiting, riding, rating)) assertNull(OnlineScreen.detect(Platform.NINETY_NINE, s))
+        assertNull(OnlineScreen.detect(Platform.UBER, offline))
+        assertNull(OnlineScreen.detect(Platform.INDRIVE, offline))
+        assertNull(NinetyNineParser.parse(offline, true))
+        assertEquals(TripStage.IDLE, TripScreens.detect(offline, true, Platform.NINETY_NINE)?.stage)
+    }
+
+    @Test
+    fun `offline num app com o outro online continua trabalhando`() {
+        val apps = OnlineApps()
+        val uber = Platform.UBER
+        val n99 = Platform.NINETY_NINE
+        assertFalse(apps.read(RideOnline(uber, OnlineState.OFFLINE), 0)) // já estava offline: não é troca
+        apps.read(RideOnline(uber, OnlineState.ONLINE), 0)
+        apps.read(RideOnline(n99, OnlineState.ONLINE), 1 * min)
+        assertTrue(apps.read(RideOnline(uber, OnlineState.OFFLINE), 2 * min))
+        assertTrue(apps.otherOnline(uber, 20 * min))
+        assertFalse(apps.otherOnline(uber, 32 * min)) // 99 fechada há muito tempo
+        assertTrue(apps.read(RideOnline(n99, OnlineState.OFFLINE), 33 * min))
+        assertFalse(apps.otherOnline(n99, 33 * min))
+        assertFalse(apps.otherOnline(uber, 33 * min))
+        assertTrue(apps.isOffline(uber))
+        // Uber online segura a jornada até a tela offline dela ser lida, por mais que demore.
+        apps.read(RideOnline(uber, OnlineState.ONLINE), 40 * min)
+        assertFalse(apps.isOffline(uber))
+        assertTrue(apps.otherOnline(n99, 200 * min))
     }
 }

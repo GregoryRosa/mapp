@@ -250,11 +250,11 @@ private fun AutoStartRow() {
     val paused = on && AutoStart.snoozed(snoozedAt, System.currentTimeMillis(), lastSeenAt = status.onlineAt)
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text("Ligar sozinho com a Uber online", style = MaterialTheme.typography.titleSmall, color = MappColors.Text)
+            Text("Ligar sozinho com a Uber ou a 99 online", style = MaterialTheme.typography.titleSmall, color = MappColors.Text)
             Text(
-                if (on) "Abriu a Uber em \"Procurando viagens\" (ou ficou online): o copiloto liga sozinho. " +
+                if (on) "Abriu a Uber em \"Procurando viagens\" ou a 99 em \"Buscando\" (ou ficou online): o copiloto liga sozinho. " +
                     "Parado à mão, só volta depois de ficar offline e online de novo, ou de " +
-                    "${AutoStart.AWAY_MS / 60_000} min sem abrir a Uber."
+                    "${AutoStart.AWAY_MS / 60_000} min sem abrir nenhuma das duas."
                 else "Desligado: o copiloto só liga pelo botão da tela inicial.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MappColors.TextDim,
@@ -286,7 +286,7 @@ private fun AutoStartRow() {
         OutlinedButton(onClick = {
             CopilotAutoStart.release(ctx)
             snoozedAt = 0L
-            Toast.makeText(ctx, "Pronto: o copiloto liga sozinho na próxima tela online da Uber", Toast.LENGTH_LONG).show()
+            Toast.makeText(ctx, "Pronto: o copiloto liga sozinho na próxima tela online da Uber ou da 99", Toast.LENGTH_LONG).show()
         }) { Text("Liberar agora") }
     }
 }
@@ -294,7 +294,7 @@ private fun AutoStartRow() {
 /** Última leitura da tela inicial da Uber e o que o automático fez. */
 private fun autoStartStatusText(s: CopilotAutoStart.Status): String {
     if (s.onlineAt == 0L) {
-        return "Ainda não li a tela inicial da Uber desde que o MApp abriu. Se a Uber está online e nada " +
+        return "Ainda não li a tela inicial da Uber nem da 99 desde que o MApp abriu. Se uma delas está online e nada " +
             "aparece aqui, o leitor (Acessibilidade) não está conectado — veja em Permissões."
     }
     val state = when (s.state) {
@@ -302,7 +302,7 @@ private fun autoStartStatusText(s: CopilotAutoStart.Status): String {
         OnlineState.OFFLINE -> "offline"
         null -> "?"
     }
-    return "Última tela inicial da Uber: $state às ${clockOf(s.onlineAt)}." + (s.note?.let { " $it." } ?: "")
+    return "Última tela inicial (${s.platform.label}): $state às ${clockOf(s.onlineAt)}." + (s.note?.let { " $it." } ?: "")
 }
 
 private fun clockOf(at: Long): String =
@@ -331,7 +331,7 @@ private fun OfflinePauseRow() {
     }
     Text(
         if (minutes > OfflinePause.OFF) {
-            "Ficou offline na Uber por mais de $minutes min: o tempo da jornada pausa sozinho desde a hora em que " +
+            "Ficou offline na Uber e na 99 por mais de $minutes min: o tempo da jornada pausa sozinho desde a hora em que " +
                 "você ficou offline. Os km e os custos continuam contando. Volta sozinha quando você ficar online " +
                 "ou começar uma corrida."
         } else {

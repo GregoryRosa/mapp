@@ -314,6 +314,8 @@ class OfferAccessibilityService : AccessibilityService() {
     private fun stageOf(platform: Platform, texts: List<String>, fromOcr: Boolean): () -> TripEvent? {
         val stage = TripScreens.detect(texts, fromOcr, platform)?.copy(platform = platform)
         if (platform != Platform.NINETY_NINE) return { stage }
+        // A árvore da 99 pode não trazer o botão "Conectar"/"Buscando": a imagem também informa.
+        if (fromOcr) OnlineScreen.detect(platform, texts)?.let { OfferBus.publishRideOnline(platform, it) }
         val screen = NinetyNineScreen.detect(texts, fromOcr)
         return { ninetyNine.read(stage, screen, SystemClock.elapsedRealtime()) }
     }

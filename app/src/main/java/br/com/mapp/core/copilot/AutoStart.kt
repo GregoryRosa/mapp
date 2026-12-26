@@ -14,7 +14,8 @@ data class RideOnline(val platform: Platform, val state: OnlineState)
  * ("Página inicial", "R$ 0,00", "Você está online") — só o cartão da oferta é que não vem. A tela nova
  * (print de 08/12/2026) só tem "Procurando viagens" embaixo; valem as mesmas variações da tela inicial
  * do `reader/parser/TripScreens` (procurando/pesquisando/buscando viagem ou corrida).
- * 99 e inDrive ainda sem print da tela inicial: null.
+ * 99 (prints de 25 e 26/12/2026): botão "Conectar" = offline, "Buscando" = online — só a palavra inteira.
+ * inDrive ainda sem print da tela inicial: null.
  */
 object OnlineScreen {
 
@@ -28,10 +29,15 @@ object OnlineScreen {
     private val UBER_OFFLINE = listOf("voceestaoffline", "youreoffline", "youareoffline")
 
     fun detect(platform: Platform, texts: List<String>): OnlineState? {
-        if (platform != Platform.UBER) return null
+        if (platform == Platform.INDRIVE) return null
         var online = false
         var offline = false
-        for (text in texts) {
+        if (platform == Platform.NINETY_NINE) {
+            val words = texts.map(::compact)
+            online = "buscando" in words
+            offline = "conectar" in words
+        }
+        if (platform == Platform.UBER) for (text in texts) {
             val t = compact(text)
             if (UBER_ONLINE.any { t.contains(it) }) online = true
             if (UBER_OFFLINE.any { t.contains(it) }) offline = true
