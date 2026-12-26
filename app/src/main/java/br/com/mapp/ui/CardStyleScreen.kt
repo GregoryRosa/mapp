@@ -151,33 +151,47 @@ internal class DragController {
 }
 
 /**
- * Menu "Card" com três submenus: **Card de corridas** (cabeçalho do cartão da oferta, igual ao Rota PRO),
+ * Menu "Card" com quatro submenus: **Card de corridas** (cabeçalho do cartão da oferta, igual ao Rota PRO),
  * **Notificação** (o que aparece na notificação da corrida aceita) e **Filtros** (cor e etiqueta
- * quando a corrida casa com uma regra do usuário — [CardFiltersTab]). Nos dois primeiros: toque num
+ * quando a corrida casa com uma regra do usuário — [CardFiltersTab]) e **Voz** (o que é falado de cada
+ * oferta — [CardVoiceTab]). Nos dois primeiros: toque num
  * item disponível e depois num espaço; toque num item colocado para tirar; ou segure e arraste
  * (também entre espaços, para trocar de lugar). Salva na hora.
  */
 @Composable
 fun CardStyleScreen(onBack: () -> Unit) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    SupportTab(Routes.CARD_STYLE, listOf("Card de corridas", "Notificação", "Filtros")[tab])
+    SupportTab(Routes.CARD_STYLE, CARD_TABS[tab])
     Scaffold(topBar = { BackTopBar("Card", onBack) }) { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
             TabRow(selectedTabIndex = tab, containerColor = Color.Transparent) {
-                Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Card de corridas") })
-                Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Notificação") })
-                Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Filtros") })
+                CARD_TABS.forEachIndexed { i, label ->
+                    // Conteúdo próprio (margem de 4 dp): com 4 abas o texto padrão quebraria no meio da palavra.
+                    Tab(selected = tab == i, onClick = { tab = i }, modifier = Modifier.height(52.dp)) {
+                        Text(
+                            label,
+                            style = MaterialTheme.typography.labelMedium,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                    }
+                }
             }
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 when (tab) {
                     0 -> OfferCardTab()
                     1 -> NoticeTab()
-                    else -> CardFiltersTab()
+                    2 -> CardFiltersTab()
+                    else -> CardVoiceTab()
                 }
             }
         }
     }
 }
+
+private val CARD_TABS = listOf("Card de corridas", "Notificação", "Filtros", "Voz")
 
 /** Submenu "Card de corridas": as linhas do cabeçalho do cartão da oferta (cima, baixo e endereços). */
 @Composable
