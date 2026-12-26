@@ -62,6 +62,7 @@ import br.com.mapp.MappApp
 import br.com.mapp.core.repo.OfferRecord
 import br.com.mapp.core.shift.PeriodTotals
 import br.com.mapp.core.shift.ShiftTrip
+import br.com.mapp.core.model.Platform
 import br.com.mapp.core.trip.TripCapture
 import br.com.mapp.core.trip.TripDetails
 import br.com.mapp.overlay.ShiftTracker
@@ -132,24 +133,25 @@ fun HistoryScreen(onBack: () -> Unit) {
         }
     }
 
-    // Inserir viagem que o MApp não pegou: lida da tela "Detalhes da viagem" da Uber ou digitada.
+    // Inserir viagem que o MApp não pegou: lida da tela de detalhes da Uber ou da 99, ou digitada.
     var manual by remember { mutableStateOf<Pair<TripDetails, Boolean>?>(null) }
     val armedUntil by TripCapture.armedUntil.collectAsStateWithLifecycle()
     val captured by TripCapture.result.collectAsStateWithLifecycle()
     LaunchedEffect(captured) {
         captured?.let {
-            manual = it to true
+            // Fora do efeito: o consume() muda a chave e cancelaria a busca da oferta.
             TripCapture.consume()
+            scope.launch { manual = completeTrip(it) to true }
         }
     }
-    val pull: () -> Unit = {
+    val pull: (Platform) -> Unit = { app ->
         manual = null
-        Toast.makeText(ctx, pullFromUber(ctx).message(), Toast.LENGTH_LONG).show()
+        Toast.makeText(ctx, pullTrip(ctx, app).message(app), Toast.LENGTH_LONG).show()
     }
-    manual?.let { (initial, fromUber) ->
+    manual?.let { (initial, fromApp) ->
         ManualTripDialog(
             initial = initial,
-            fromUber = fromUber,
+            fromApp = fromApp,
             onDismiss = { manual = null },
             onPull = pull,
             onSave = { d, at, match ->
@@ -172,18 +174,24 @@ fun HistoryScreen(onBack: () -> Unit) {
         snackbarHost = { SnackbarHost(snackbar) },
     ) { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
+            Text(
+                "Inserir viagem que faltou:",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 16.dp).padding(top = 8.dp),
+            )
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Button(onClick = pull, modifier = Modifier.weight(1f)) { IconText("📲 Inserir viagem da Uber") }
+                Button(onClick = { pull(Platform.UBER) }, modifier = Modifier.weight(1f)) { IconText("📲 Uber") }
+                Button(onClick = { pull(Platform.NINETY_NINE) }, modifier = Modifier.weight(1f)) { IconText("📲 99") }
                 OutlinedButton(onClick = { manual = TripDetails() to false }) { IconText("✎ Digitar") }
             }
             if (armedUntil > now) {
                 GlassSurface(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp)) {
                     Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         IconText(
-                            "📲 Esperando a viagem na Uber: abra Ganhos → a viagem (tela Detalhes da viagem).",
+                            "📲 Esperando a viagem: abra a tela de detalhes dela na Uber ou na 99.",
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.weight(1f),
                         )

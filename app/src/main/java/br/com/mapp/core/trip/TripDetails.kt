@@ -36,9 +36,10 @@ data class TripDetails(
     /** Duração arredondada em minutos (mínimo 1). */
     val minutes: Int? get() = seconds?.let { ((it / 60.0).roundToInt()).coerceAtLeast(1) }
 
-    /** Tudo que a tela da Uber mostra foi lido. */
+    /** Tudo que a tela do app mostra foi lido (a da 99 não traz data nem endereços no topo). */
     val complete: Boolean
-        get() = price != null && atMillis != null && km != null && seconds != null && pickup != null && dropoff != null
+        get() = if (platform == Platform.NINETY_NINE) price != null && km != null && seconds != null && category != null
+        else price != null && atMillis != null && km != null && seconds != null && pickup != null && dropoff != null
 
     /** Quantos campos vieram (para guardar a melhor leitura). */
     val score: Int
@@ -92,6 +93,7 @@ object TripDetailsScreen {
         fromOcr: Boolean = false,
         zone: ZoneId = ZoneId.systemDefault(),
     ): TripDetails? {
+        if (platform == Platform.NINETY_NINE) return readNinetyNine(texts, zone)
         if (platform != Platform.UBER || texts.isEmpty()) return null
         val norm = texts.map(::normalize)
         val title = norm.indexOfFirst { t -> TITLES.any { t == it || t.startsWith("$it ") || t.endsWith(" $it") } }
@@ -139,6 +141,60 @@ object TripDetailsScreen {
             dropoff = addresses.drop(1).lastOrNull(),
             stops = if (addresses.size > 2) addresses.subList(1, addresses.size - 1) else emptyList(),
         )
+    }
+
+    /** "10m7s", "1h5m", "12m" (99). O OCR às vezes lê o "s" do fim como "5". */
+    private val DURATION_99 = Regex("""^(?:(\d{1,2}) ?h)? ?(?:(\d{1,3}) ?m(?:in)?)? ?(?:(\d{1,2}) ?[s5])?$""")
+
+    /**
+     * Tela **"Detalhes da corrida"** da 99 (print de 26/12/2026): "Você ganhou" + "R$14,30", "Duração 10m7s",
+     * "Distância 4,5 km", "Tipo de corrida Plus". Vale o que o motorista ganhou, nunca o "Pago pelo
+     * passageiro" nem a "Taxa99". Data, hora e endereços não aparecem nela: vêm da oferta gravada
+     * ([ManualTrip.guess]) ou do motorista.
+     */
+    private fun readNinetyNine(texts: List<String>, zone: ZoneId): TripDetails? {
+        val norm = texts.map(::normalize)
+        val earned = norm.indexOfFirst { it.startsWith("voce ganhou") }
+        // O ícone "M" pode cobrir o começo do título: valem também os rótulos da tela.
+        val screen = norm.any { it.endsWith("etalhes da corrida") } || norm.any { it.startsWith("tipo de corrida") }
+        if (earned < 0 || !screen) return null
+        val price = (earned..minOf(earned + 2, norm.lastIndex))
+            .firstNotNullOfOrNull { MONEY_ANY.find(norm[it])?.let(::money) } ?: return null
+
+        var km: Double? = null
+        var seconds: Int? = null
+        for (i in earned + 1 until norm.size) {
+            val t = norm[i]
+            if (t.startsWith("seus ganhos")) break
+            if (MONEY_ANY.containsMatchIn(t)) continue
+            if (km == null) km = KM.find(t)?.groupValues?.get(1)?.replace(',', '.')?.toDoubleOrNull()?.takeIf { it in 0.0..2_000.0 }
+            if (seconds == null) seconds = durationOf99(t.replace(KM, " ").removePrefix("duracao").replace("distancia", "").trim())
+        }
+        return TripDetails(
+            platform = Platform.NINETY_NINE,
+            price = price,
+            category = category99(texts, norm),
+            atMillis = norm.firstNotNullOfOrNull { dateOf(it, zone) },
+            km = km,
+            seconds = seconds,
+        )
+    }
+
+    private fun durationOf99(t: String): Int? {
+        val m = DURATION_99.matchEntire(t)?.groupValues ?: return null
+        if (m[1].isEmpty() && m[2].isEmpty()) return null
+        val total = (m[1].toIntOrNull() ?: 0) * 3600 + (m[2].toIntOrNull() ?: 0) * 60 + (m[3].toIntOrNull() ?: 0)
+        return total.takeIf { it in 1..(24 * 3600) }
+    }
+
+    /** "Tipo de corrida" → "Plus" (na mesma linha ou na seguinte); "99Pop" vira "Pop", como no Card. */
+    private fun category99(texts: List<String>, norm: List<String>): String? {
+        val label = "tipo de corrida"
+        val at = norm.indexOfFirst { it.startsWith(label) }
+        if (at < 0) return null
+        val same = texts[at].trim().drop(label.length).trim()
+        val name = same.ifEmpty { texts.getOrNull(at + 1)?.trim().orEmpty() }.removePrefix("99").trim()
+        return name.takeIf { it.length in 2..24 && it.any(Char::isLetter) && !normalize(it).startsWith("metodo") }
     }
 
     /** O 1º valor sozinho na linha (o grande do topo); sem ele, o "Preço antecipado: R$ X". */
@@ -366,6 +422,27 @@ object ManualTrip {
             }
             .minByOrNull { abs(it.evaluated.raw.capturedAt - at) }
     }
+
+    /** Viagem lida sem data (99): até quantos dias atrás procurar a oferta dela. */
+    const val GUESS_DAYS = 7
+
+    /**
+     * Oferta gravada que deve ser esta viagem quando a tela não mostra a data (99): mesmo app, mesmo valor
+     * e km parecidos ([GUESS_KM]). A mais nova ainda não marcada; senão, a mais nova aceita (o formulário
+     * avisa que ela já está no histórico). null = nenhuma: a data fica para o motorista preencher.
+     */
+    fun guess(d: TripDetails, offers: List<OfferRecord>): OfferRecord? {
+        val price = d.price ?: return null
+        val same = offers.filter { r ->
+            val raw = r.evaluated.raw
+            val km = raw.tripKm
+            raw.platform == d.platform && abs(raw.price - price) < 0.011 &&
+                (km == null || d.km == null || abs(km - d.km) <= GUESS_KM)
+        }
+        return (same.filter { it.accepted != true }.ifEmpty { same }).maxByOrNull { it.evaluated.raw.capturedAt }
+    }
+
+    private const val GUESS_KM = 0.5
 
     /** "27/11/2026 06:35" → horário; inválido = null. */
     fun parseDateTime(text: String, zone: ZoneId = ZoneId.systemDefault()): Long? = try {
