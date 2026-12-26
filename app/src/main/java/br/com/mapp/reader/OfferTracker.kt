@@ -232,8 +232,8 @@ class OfferTracker(
             pickupKm = best(Leg.PICKUP_KM, current.pickupKm)?.toDouble(),
             tripMin = best(Leg.TRIP_MIN, current.tripMin)?.toInt(),
             tripKm = best(Leg.TRIP_KM, current.tripKm)?.toDouble(),
-            pickupAddress = current.pickupAddress ?: frame.pickupAddress.takeIf { samePrice },
-            dropoffAddress = current.dropoffAddress ?: frame.dropoffAddress.takeIf { samePrice },
+            pickupAddress = address(current.pickupAddress, frame.pickupAddress, samePrice),
+            dropoffAddress = address(current.dropoffAddress, frame.dropoffAddress, samePrice),
             category = current.category ?: frame.category,
             // Paradas: o quadro que leu mais endereços de parada completa; o aviso ("2 paradas") fica com o maior.
             stopAddresses = if (samePrice && frame.stopAddresses.size > current.stopAddresses.size) frame.stopAddresses else current.stopAddresses,
@@ -241,6 +241,17 @@ class OfferTracker(
             // Selo "Exclusivo" (taxa de aceitação) que o 1º quadro não leu: fica o texto do quadro que leu.
             rawText = if (!RideRates.isExclusive(current.rawText) && RideRates.isExclusive(frame.rawText)) frame.rawText else current.rawText,
         )
+    }
+
+    /**
+     * Endereço que faltava, ou o mesmo mais completo: o 1º quadro pega o cartão ainda subindo e lê só a
+     * 1ª linha ("Hospital Nossa Senhora da").
+     */
+    private fun address(current: String?, frame: String?, samePrice: Boolean): String? = when {
+        !samePrice || frame == null -> current
+        current == null -> frame
+        frame.length > current.length && frame.startsWith(current) -> frame
+        else -> current
     }
 
     /** Conta quadros de imagem sem a oferta; ela some depois de [IMAGE_CYCLES_TO_CLEAR] ciclos seguidos. */

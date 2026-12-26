@@ -13,9 +13,12 @@ import br.com.mapp.core.shift.TripMatcher
  * "EncontrocomCaio").
  */
 object TripScreens {
-    // Uber (prints de 12 e 13/11/2026). Os demais são palpites para a 99/inDrive — CALIBRAR com prints.
+    // Uber (prints de 12 e 13/11/2026). Os demais são palpites para a 99/inDrive — a 99 na corrida
+    // é lida pelo NinetyNineScreen (botões e navegação).
     private val finished = listOf(
         "comofoiaviagem", "avaliarusuario", "avaliarpassageiro", "comofoiacorrida", "avalieopassageiro",
+        // 99 (print de 26/12/2026): "Como foi sua corrida com Eduarda?"
+        "comofoisuacorrida",
     )
     private val accepted = listOf(
         "encontrocom", "acaminhodopassageiro", "buscarpassageiro", "iniciarviagem", "iniciarcorrida",
@@ -56,7 +59,7 @@ object TripScreens {
      * [fromOcr] = texto da imagem (o que está visível). A tela inicial só vale na imagem: o texto da
      * Acessibilidade mistura a tela de fundo e pode ter "Procurando viagens" durante a corrida.
      */
-    fun detect(lines: List<String>, fromOcr: Boolean = false): TripEvent? {
+    fun detect(lines: List<String>, fromOcr: Boolean = false, platform: Platform? = null): TripEvent? {
         if (lines.isEmpty()) return null
         val folded = lines.map { ParseUtils.fold(it) }
         val keys = folded.map { line -> line.filter { it.isLetterOrDigit() } }
@@ -73,8 +76,16 @@ object TripScreens {
             }
         }
         if (fromOcr && keys.any { k -> idle.any { k.contains(it) } }) return TripEvent(TripStage.IDLE)
+        if (fromOcr && platform == Platform.NINETY_NINE && isNinetyNineIdle(keys)) return TripEvent(TripStage.IDLE)
         return null
     }
+
+    /**
+     * Tela inicial da 99 (print de 25/12/2026): barra de baixo só com "Buscando". A linha inteira tem de
+     * ser a palavra, e a navegação da 99 ("Chegada prevista: 19:30") nunca é tela inicial.
+     */
+    private fun isNinetyNineIdle(keys: List<String>): Boolean =
+        keys.any { it == "buscando" } && keys.none { it.contains("chegadaprevista") }
 
     /**
      * Distância até a busca/destino que a tela mostra ("2 min · 0,9 km"); ignora R$/km. Vale a que

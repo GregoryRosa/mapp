@@ -198,6 +198,7 @@ object HeatPalette {
         "Pop" to 0xFFFFD54FL,
         "Pop Expresso" to 0xFFFFA726L,
         "Táxi" to 0xFFFF8A65L,
+        "Plus" to 0xFF7986CBL,
     )
 
     /** Cores livres para modalidades que não estão na lista fixa. */

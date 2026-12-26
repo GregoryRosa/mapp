@@ -30,6 +30,8 @@ import br.com.mapp.core.nav.NavTurns
 import br.com.mapp.core.trip.TripCapture
 import br.com.mapp.core.trip.TripDetails
 import br.com.mapp.core.trip.TripDetailsScreen
+import br.com.mapp.reader.parser.NinetyNineScreen
+import br.com.mapp.reader.parser.NinetyNineTrip
 import br.com.mapp.reader.parser.OcrLayout
 import br.com.mapp.reader.parser.OfferParsers
 import br.com.mapp.reader.parser.TripScreens
@@ -71,10 +73,14 @@ class OfferAccessibilityService : AccessibilityService() {
     private var workerThread: HandlerThread? = null
     private var worker: Handler? = null
 
+    /** Etapas da 99, que esconde o botão e o nome no painel recolhido (main thread). */
+    private val ninetyNine = NinetyNineTrip()
+
     private val tracker = OfferTracker(
         windowSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
         publish = { offer ->
             if (debugCapture) Log.d(TAG, "Oferta publicada: ${summary(offer)}")
+            ninetyNine.onOffer(offer, SystemClock.elapsedRealtime())
             OfferBus.publish(offer)
         },
         clear = { OfferBus.clear() },
@@ -233,6 +239,7 @@ class OfferAccessibilityService : AccessibilityService() {
         ocr = null
         tracker.reset()
         stages.reset()
+        ninetyNine.reset()
         ReaderStatus.setConnected(false)
         if (_windowContext.value === this) _windowContext.value = null
         super.onDestroy()
@@ -289,7 +296,8 @@ class OfferAccessibilityService : AccessibilityService() {
             if (parsed == null && texts.isNotEmpty()) {
                 // Texto: só o que ACHOU conta (ele quase nunca traz as telas da Uber; um "nada" daqui
                 // não pode descartar a etapa que a imagem acabou de ler).
-                TripScreens.detect(texts)?.let { stage -> handler.post { onStage(stage.copy(platform = platform)) } }
+                val resolve = stageOf(platform, texts, fromOcr = false)
+                handler.post { safely { resolve()?.let(::onStage) } }
             }
             ReaderStatus.onRead(ReaderStatus.SOURCE_TREE, platform.label, texts, parsed?.let(::summary))
             lastPlatform = platform
@@ -297,6 +305,17 @@ class OfferAccessibilityService : AccessibilityService() {
             lastParsed = parsed
             parsed
         }
+    }
+
+    /**
+     * Etapa da corrida nesta leitura. O texto é interpretado aqui (no [worker]); a função devolvida roda na
+     * main thread, porque na 99 a etapa depende das telas anteriores ([ninetyNine]).
+     */
+    private fun stageOf(platform: Platform, texts: List<String>, fromOcr: Boolean): () -> TripEvent? {
+        val stage = TripScreens.detect(texts, fromOcr, platform)?.copy(platform = platform)
+        if (platform != Platform.NINETY_NINE) return { stage }
+        val screen = NinetyNineScreen.detect(texts, fromOcr)
+        return { ninetyNine.read(stage, screen, SystemClock.elapsedRealtime()) }
     }
 
     /**
@@ -470,11 +489,11 @@ class OfferAccessibilityService : AccessibilityService() {
                         val parsed = if (lines.isEmpty()) null else parser.parse(lines, fromOcr = true)
                         // Toda leitura da imagem informa a etapa (null = nenhuma): é o que descarta ou
                         // confirma uma etapa lida uma vez.
-                        val stage = if (parsed == null) TripScreens.detect(lines, fromOcr = true)?.copy(platform = platform) else null
+                        val stage = if (parsed == null) stageOf(platform, lines, fromOcr = true) else ({ null })
                         if (TripCapture.isArmed(System.currentTimeMillis())) {
                             TripDetailsScreen.read(platform, lines, fromOcr = true)?.let(::onTripDetails)
                         }
-                        handler.post { onStage(stage) }
+                        handler.post { safely { onStage(stage()) } }
                         ReaderStatus.onRead(
                             ReaderStatus.SOURCE_OCR + "/" + mode.label,
                             platform.label,
