@@ -147,6 +147,7 @@ object ScreenNames {
         "home" to "Tela inicial",
         "finance" to "Financeiro",
         "history" to "Ofertas",
+        "offers_style" to "Ofertas → Lista de ofertas",
         "profiles" to "Perfis",
         "zones" to "Zonas",
         "card_style" to "Card",

@@ -8,6 +8,7 @@ import br.com.mapp.core.bubble.BubbleStyle
 import br.com.mapp.core.card.CardFilter
 import br.com.mapp.core.card.CardFilters
 import br.com.mapp.core.card.CardLayout
+import br.com.mapp.core.card.OfferListLayout
 import br.com.mapp.core.card.ExclusiveLook
 import br.com.mapp.core.geo.PhotoView
 import br.com.mapp.core.heat.ZoneAsk
@@ -46,6 +47,7 @@ object OverlayPrefs {
     const val KEY_FIXED_GOAL_MARK = "fixed_goal_mark"
     const val KEY_BUBBLE_STYLE = "bubble_style"
     const val KEY_NOTICE_LAYOUT = "notice_layout"
+    const val KEY_OFFER_LIST_LAYOUT = "offer_list_layout"
     const val KEY_STREETVIEW_ON = "streetview_on"
     const val KEY_STREETVIEW_KEY = "streetview_key"
     const val KEY_STREETVIEW_BUDGET = "streetview_budget"
@@ -323,6 +325,14 @@ object OverlayPrefs {
 
     fun setNoticeLayout(context: Context, layout: NoticeLayout) {
         of(context).edit().putString(KEY_NOTICE_LAYOUT, layout.encode()).apply()
+    }
+
+    /** O que aparece em cada oferta do Histórico de ofertas (Ofertas → ⚙). */
+    fun offerListLayout(context: Context): OfferListLayout =
+        OfferListLayout.decode(of(context).getString(KEY_OFFER_LIST_LAYOUT, null))
+
+    fun setOfferListLayout(context: Context, layout: OfferListLayout) {
+        of(context).edit().putString(KEY_OFFER_LIST_LAYOUT, layout.encode()).apply()
     }
 
     /**

@@ -46,6 +46,8 @@ object Routes {
     /** Financeiro: abas Ganhos e gastos, Relatórios e Custos fixos. */
     const val FINANCE = "finance"
     const val HISTORY = "history"
+    /** O que aparece em cada oferta da lista (⚙ do Histórico de ofertas). */
+    const val OFFERS_STYLE = "offers_style"
     const val PROFILES = "profiles"
     const val ZONES = "zones"
     const val CARD_STYLE = "card_style"
@@ -185,7 +187,10 @@ private fun MappNavHost(nav: NavHostController) {
     NavHost(navController = nav, startDestination = Routes.HOME) {
         composable(Routes.HOME) { HomeScreen(onNavigate = { nav.navigate(it) }) }
         composable(Routes.FINANCE) { FinanceScreen(onBack = back) }
-        composable(Routes.HISTORY) { HistoryScreen(onBack = back) }
+        composable(Routes.HISTORY) {
+            HistoryScreen(onBack = back, onSettings = { nav.navigate(Routes.OFFERS_STYLE) { launchSingleTop = true } })
+        }
+        composable(Routes.OFFERS_STYLE) { OfferListStyleScreen(onBack = back) }
         composable(Routes.PROFILES) { ProfilesScreen(onBack = back) }
         composable(Routes.ZONES) { ZonesScreen(onBack = back) }
         composable(Routes.CARD_STYLE) { CardStyleScreen(onBack = back) }

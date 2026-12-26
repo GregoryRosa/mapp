@@ -112,6 +112,7 @@ class SupportRulesTest {
     @Test fun tela_do_chamado_em_portugues_com_a_aba() {
         assertEquals("Tela inicial", ScreenNames.of("home"))
         assertEquals("Ajustes", ScreenNames.of("settings"))
+        assertEquals("Ofertas → Lista de ofertas", ScreenNames.of("offers_style"))
         assertEquals("Financeiro → Relatórios", ScreenNames.of("finance", "Relatórios"))
         assertEquals("Card → Filtros", ScreenNames.of("card_style", "Filtros"))
         assertEquals("Tela de assinatura", ScreenNames.of(ScreenNames.PAYWALL))
