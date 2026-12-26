@@ -24,11 +24,13 @@ import br.com.mapp.core.notify.NoticeLayout
 import br.com.mapp.core.sound.GreatSound
 import br.com.mapp.core.sound.OfferSounds
 import br.com.mapp.core.shift.OfflinePause
+import br.com.mapp.core.voice.VoiceLayout
 
 /** Preferências do overlay (posição do Card, minimizado, voz, estilo do Card, som de corrida ótima, aparência do botão "M"). */
 object OverlayPrefs {
     const val NAME = "mapp_overlay"
     const val KEY_VOICE_ENABLED = "voice_enabled"
+    const val KEY_VOICE_LAYOUT = "voice_layout"
     const val KEY_CARD_X = "card_x"
     const val KEY_CARD_Y = "card_y"
     const val KEY_CARD_MINIMIZED = "card_minimized"
@@ -226,6 +228,13 @@ object OverlayPrefs {
 
     fun setVoiceEnabled(context: Context, enabled: Boolean) {
         of(context).edit().putBoolean(KEY_VOICE_ENABLED, enabled).apply()
+    }
+
+    /** O que a voz fala de cada oferta e em que ordem (menu Card → Voz). */
+    fun voiceLayout(context: Context): VoiceLayout = VoiceLayout.decode(of(context).getString(KEY_VOICE_LAYOUT, null))
+
+    fun setVoiceLayout(context: Context, layout: VoiceLayout) {
+        of(context).edit().putString(KEY_VOICE_LAYOUT, layout.encode()).apply()
     }
 
     /** O que aparece no cabeçalho do cartão (tela "Estilo do cartão"). */

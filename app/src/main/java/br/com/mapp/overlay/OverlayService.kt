@@ -1659,7 +1659,7 @@ class OverlayService : LifecycleService() {
             if (workSpokenKey != key) {
                 WorkZones.spoken(work, offer.signal)?.let {
                     workSpokenKey = key
-                    voice?.announceFilters(listOf(it))
+                    voice?.announceWorkZone(it)
                 }
             }
             if (!announcedZones.containsAll(alertZones)) {
@@ -1669,12 +1669,14 @@ class OverlayService : LifecycleService() {
                 voice?.announceZones(fresh.toList())
             }
             // Oferta completada depois (outro quadro leu a parada, o tempo, o km ou o selo "Exclusivo").
-            when (OfferSounds.pick(hasStops, great, stopSound, exclusive, exclusiveSound)) {
-                OfferSound.STOP -> if (stopAlertKey != key) playStopAlert(key)
-                OfferSound.GREAT -> if (greatKey != key) playGreat(key)
-                OfferSound.EXCLUSIVE -> if (exclusiveKey != key) playExclusive(key)
-                null -> Unit
+            val soundMs = when (OfferSounds.pick(hasStops, great, stopSound, exclusive, exclusiveSound)) {
+                OfferSound.STOP -> if (stopAlertKey != key) playStopAlert(key) else 0L
+                OfferSound.GREAT -> if (greatKey != key) playGreat(key) else 0L
+                OfferSound.EXCLUSIVE -> if (exclusiveKey != key) playExclusive(key) else 0L
+                null -> 0L
             }
+            // Item escolhido em Card → Voz que só foi lido agora (ex.: bairro do destino).
+            voice?.announceLate(offer, soundMs)
         }
 
         val c = card ?: createCard() ?: run {
