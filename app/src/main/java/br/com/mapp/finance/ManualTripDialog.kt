@@ -71,14 +71,14 @@ internal fun pullTrip(ctx: Context, platform: Platform): TripPull {
 
 internal fun TripPull.message(platform: Platform): String = when (this) {
     TripPull.STARTED ->
-        if (platform == Platform.NINETY_NINE) "Na 99, abra a corrida até a tela Detalhes da corrida. O MApp lê e volta sozinho."
+        if (platform == Platform.NINETY_NINE) "Na 99, abra a corrida (tela Detalhes da corrida) e role até o fim. O MApp lê e volta sozinho."
         else "Na Uber, abra a viagem (Ganhos → toque na viagem). O MApp lê a tela Detalhes da viagem e volta sozinho."
     TripPull.READER_OFF -> "Leitor de corridas desligado: ligue a Acessibilidade do MApp ou digite a viagem."
     TripPull.NO_APP -> "App da ${platform.label} (motorista) não encontrado: digite a viagem."
 }
 
 /**
- * Viagem lida sem data (a tela da 99 não mostra data nem endereços): completa com a oferta gravada dela
+ * Viagem lida sem data (na 99 ela fica no fim da tela, e o motorista pode não ter rolado): completa com a oferta gravada dela
  * ([ManualTrip.guess]). Sem oferta, a data fica vazia para o motorista preencher.
  */
 internal suspend fun completeTrip(d: TripDetails): TripDetails {
@@ -156,6 +156,7 @@ private const val GEOCODE_MS = 4_000L
 internal fun ManualTripDialog(
     initial: TripDetails,
     fromApp: Boolean,
+    dateGuessed: Boolean,
     onDismiss: () -> Unit,
     onPull: (Platform) -> Unit,
     onSave: (TripDetails, Long, OfferRecord?) -> Unit,
@@ -201,13 +202,13 @@ internal fun ManualTripDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    if (fromApp && initial.platform == Platform.NINETY_NINE) {
-                        if (initial.atMillis == null) {
-                            "Lido da tela Detalhes da corrida da 99, que não mostra a data. Preencha a data e a hora."
-                        } else {
-                            "Lido da tela Detalhes da corrida da 99. Ela não mostra a data nem os endereços: " +
-                                "peguei os da oferta de mesmo valor que o MApp viu. Confira antes de inserir."
-                        }
+                    if (fromApp && initial.atMillis == null) {
+                        "Lido da tela da ${initial.platform.label}, sem a data (ela fica no fim da tela). Preencha a data e a hora."
+                    } else if (fromApp && dateGuessed) {
+                        "Lido da tela da 99, sem a data (ela fica no fim da tela): peguei a data e os endereços da " +
+                            "oferta de mesmo valor que o MApp viu. Confira antes de inserir."
+                    } else if (fromApp && initial.platform == Platform.NINETY_NINE) {
+                        "Lido da tela Detalhes da corrida da 99. Confira e toque em Inserir."
                     } else if (fromApp) {
                         "Lido da tela Detalhes da viagem da Uber. Confira e toque em Inserir."
                     } else {

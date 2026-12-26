@@ -36,10 +36,9 @@ data class TripDetails(
     /** Duração arredondada em minutos (mínimo 1). */
     val minutes: Int? get() = seconds?.let { ((it / 60.0).roundToInt()).coerceAtLeast(1) }
 
-    /** Tudo que a tela do app mostra foi lido (a da 99 não traz data nem endereços no topo). */
+    /** Tudo que a tela do app mostra foi lido. */
     val complete: Boolean
-        get() = if (platform == Platform.NINETY_NINE) price != null && km != null && seconds != null && category != null
-        else price != null && atMillis != null && km != null && seconds != null && pickup != null && dropoff != null
+        get() = price != null && atMillis != null && km != null && seconds != null && pickup != null && dropoff != null
 
     /** Quantos campos vieram (para guardar a melhor leitura). */
     val score: Int
@@ -93,7 +92,7 @@ object TripDetailsScreen {
         fromOcr: Boolean = false,
         zone: ZoneId = ZoneId.systemDefault(),
     ): TripDetails? {
-        if (platform == Platform.NINETY_NINE) return readNinetyNine(texts, zone)
+        if (platform == Platform.NINETY_NINE) return readNinetyNine(texts, fromOcr, zone)
         if (platform != Platform.UBER || texts.isEmpty()) return null
         val norm = texts.map(::normalize)
         val title = norm.indexOfFirst { t -> TITLES.any { t == it || t.startsWith("$it ") || t.endsWith(" $it") } }
@@ -149,35 +148,91 @@ object TripDetailsScreen {
     /**
      * Tela **"Detalhes da corrida"** da 99 (print de 26/12/2026): "Você ganhou" + "R$14,30", "Duração 10m7s",
      * "Distância 4,5 km", "Tipo de corrida Plus". Vale o que o motorista ganhou, nunca o "Pago pelo
-     * passageiro" nem a "Taxa99". Data, hora e endereços não aparecem nela: vêm da oferta gravada
-     * ([ManualTrip.guess]) ou do motorista.
+     * passageiro" nem a "Taxa99". A data ("26/12/2026 06:45:44") e os endereços ficam no **fim** da tela: a
+     * leitura traz só o que está à vista (também só o fim, sem valor) e o [TripCapture] junta as partes. Sem
+     * o fim, eles vêm da oferta gravada ([ManualTrip.guess]) ou do motorista.
      */
-    private fun readNinetyNine(texts: List<String>, zone: ZoneId): TripDetails? {
+    private fun readNinetyNine(texts: List<String>, fromOcr: Boolean, zone: ZoneId): TripDetails? {
         val norm = texts.map(::normalize)
         val earned = norm.indexOfFirst { it.startsWith("voce ganhou") }
         // O ícone "M" pode cobrir o começo do título: valem também os rótulos da tela.
         val screen = norm.any { it.endsWith("etalhes da corrida") } || norm.any { it.startsWith("tipo de corrida") }
-        if (earned < 0 || !screen) return null
-        val price = (earned..minOf(earned + 2, norm.lastIndex))
-            .firstNotNullOfOrNull { MONEY_ANY.find(norm[it])?.let(::money) } ?: return null
+        val dated = norm.indexOfFirst { DATE_99.containsMatchIn(it) }
+        if (!screen || (earned < 0 && dated < 0)) return null
+        val price = if (earned < 0) null else (earned..minOf(earned + 2, norm.lastIndex))
+            .firstNotNullOfOrNull { MONEY_ANY.find(norm[it])?.let(::money) }
+        if (price == null && dated < 0) return null
 
         var km: Double? = null
         var seconds: Int? = null
-        for (i in earned + 1 until norm.size) {
+        if (earned >= 0) for (i in earned + 1 until norm.size) {
             val t = norm[i]
             if (t.startsWith("seus ganhos")) break
             if (MONEY_ANY.containsMatchIn(t)) continue
             if (km == null) km = KM.find(t)?.groupValues?.get(1)?.replace(',', '.')?.toDoubleOrNull()?.takeIf { it in 0.0..2_000.0 }
             if (seconds == null) seconds = durationOf99(t.replace(KM, " ").removePrefix("duracao").replace("distancia", "").trim())
         }
+        val addresses = if (dated < 0) emptyList() else addresses99(texts, norm, dated + 1, fromOcr)
         return TripDetails(
             platform = Platform.NINETY_NINE,
             price = price,
             category = category99(texts, norm),
-            atMillis = norm.firstNotNullOfOrNull { dateOf(it, zone) },
+            atMillis = if (dated < 0) null else dateOf99(norm[dated], zone),
             km = km,
             seconds = seconds,
+            // Pedaço de linha coberta pelo ícone "M" ("Alegre - RS") não é endereço.
+            pickup = addresses.firstOrNull()?.takeIf { it.length >= MIN_ADDRESS_99 },
+            dropoff = addresses.drop(1).lastOrNull()?.takeIf { it.length >= MIN_ADDRESS_99 },
+            stops = if (addresses.size > 2) addresses.subList(1, addresses.size - 1) else emptyList(),
         )
+    }
+
+    /** "26/12/2026 06:45:44" — o OCR pode comer o espaço. */
+    private val DATE_99 = Regex("""\b(\d{2})/(\d{2})/(\d{4}) ?(\d{2}):(\d{2})(?::\d{2})?\b""")
+    private val ENDS_WITH_STATE = Regex("""- ?[a-z]{2}$""")
+    /** Onde os endereços da 99 acabam: textos do mapa do Google embaixo deles. */
+    private val MAP_99 = listOf("atalhos do teclado", "dados cartograficos", "google", "termos", "mapa")
+    private const val MIN_ADDRESS_99 = 15
+    /** Linha da imagem mais curta que isto não quebrou: o endereço acabou nela. */
+    private const val WRAPPED_LINE_99 = 36
+    /** A 99 corta o endereço perto deste tamanho ("…Cristo Redentor, Porto Al"). */
+    private const val FULL_ADDRESS_99 = 75
+
+    private fun dateOf99(t: String, zone: ZoneId): Long? {
+        val m = DATE_99.find(t)?.groupValues ?: return null
+        return try {
+            LocalDateTime.of(m[3].toInt(), m[2].toInt(), m[1].toInt(), m[4].toInt(), m[5].toInt())
+                .atZone(zone).toInstant().toEpochMilli()
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Endereços logo depois da data. Texto: um por item. Imagem: a linha quebrada é juntada até a UF
+     * ("- RS"), uma linha curta ou o tamanho em que a 99 corta; só coleta e destino (depois vem o mapa).
+     */
+    private fun addresses99(texts: List<String>, norm: List<String>, from: Int, fromOcr: Boolean): List<String> {
+        val out = ArrayList<String>()
+        var buffer = ""
+        for (i in from until norm.size) {
+            val t = norm[i]
+            if (MAP_99.any { t.startsWith(it) }) break
+            if (t.none(Char::isLetter)) continue
+            val text = texts[i].trim().trimStart('•', '·', '●', ' ')
+            if (!fromOcr) {
+                if (isAddressLike(t)) out += text
+                continue
+            }
+            buffer = if (buffer.isEmpty()) text else "$buffer $text"
+            if (ENDS_WITH_STATE.containsMatchIn(t) || t.length < WRAPPED_LINE_99 || buffer.length >= FULL_ADDRESS_99) {
+                out += buffer
+                buffer = ""
+                if (out.size == 2) return out
+            }
+        }
+        if (buffer.isNotEmpty()) out += buffer
+        return out
     }
 
     private fun durationOf99(t: String): Int? {
@@ -327,6 +382,9 @@ object TripDetailsScreen {
 object TripCapture {
     const val ARM_MS = 5 * 60_000L
     const val PARTIAL_WAIT_MS = 2_500L
+    /** 99: tempo para o motorista rolar até o fim da tela, onde estão a data e os endereços. */
+    const val SCROLL_WAIT_MS = 12_000L
+    private const val HINT_AFTER_MS = 1_200L
 
     private val _armedUntil = MutableStateFlow(0L)
     /** Até quando (relógio do aparelho) o leitor procura a tela; 0 = não está procurando. */
@@ -338,9 +396,11 @@ object TripCapture {
 
     private var best: TripDetails? = null
     private var firstSeenAt = 0L
+    private var hinted = false
 
     @Synchronized
     fun arm(now: Long) {
+        hinted = false
         best = null
         firstSeenAt = 0L
         _result.value = null
@@ -359,7 +419,9 @@ object TripCapture {
     /** Leitura da tela. true = a viagem foi entregue agora (o leitor traz o MApp de volta). */
     @Synchronized
     fun offer(read: TripDetails, now: Long): Boolean {
-        if (!isArmed(now) || read.price == null) return false
+        if (!isArmed(now)) return false
+        if (read.platform == Platform.NINETY_NINE) return offerParts(read, now)
+        if (read.price == null) return false
         val prior = best
         if (prior == null || prior.price != read.price || prior.atMillis != read.atMillis) {
             // Outra viagem na tela: começa a contar de novo.
@@ -374,6 +436,48 @@ object TripCapture {
         firstSeenAt = 0L
         _armedUntil.value = 0L
         _result.value = if (read.complete) read else chosen
+        return true
+    }
+
+    /**
+     * 99: a tela é comprida e cada leitura traz só o que está à vista — valor em cima, data e endereços no
+     * fim. As partes da mesma corrida se somam; entregue quando completa ou, já com o valor, depois de
+     * [SCROLL_WAIT_MS] (a data sai então da oferta gravada).
+     */
+    private fun offerParts(read: TripDetails, now: Long): Boolean {
+        val prior = best?.takeIf { p ->
+            p.platform == read.platform && (p.price == null || read.price == null || p.price == read.price) &&
+                (p.atMillis == null || read.atMillis == null || p.atMillis == read.atMillis)
+        }
+        if (prior == null) firstSeenAt = now
+        val sum = if (prior == null) read else prior.copy(
+            price = prior.price ?: read.price,
+            category = prior.category ?: read.category,
+            atMillis = prior.atMillis ?: read.atMillis,
+            km = prior.km ?: read.km,
+            seconds = prior.seconds ?: read.seconds,
+            pickup = longer(prior.pickup, read.pickup),
+            dropoff = longer(prior.dropoff, read.dropoff),
+            stops = prior.stops.ifEmpty { read.stops },
+        )
+        best = sum
+        if (sum.price == null || (!sum.complete && now - firstSeenAt < SCROLL_WAIT_MS)) return false
+        best = null
+        firstSeenAt = 0L
+        _armedUntil.value = 0L
+        _result.value = sum
+        return true
+    }
+
+    private fun longer(a: String?, b: String?): String? = listOfNotNull(a, b).maxByOrNull { it.length }
+
+    /** true uma vez: o valor da 99 já foi lido e falta rolar a tela até a data (o leitor avisa). */
+    @Synchronized
+    fun takeScrollHint(now: Long): Boolean {
+        val b = best ?: return false
+        if (hinted || !isArmed(now) || b.platform != Platform.NINETY_NINE || b.price == null || b.atMillis != null) return false
+        if (now - firstSeenAt < HINT_AFTER_MS) return false
+        hinted = true
         return true
     }
 
