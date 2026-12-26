@@ -13,9 +13,12 @@ import br.com.mapp.core.shift.TripMatcher
  * "EncontrocomCaio").
  */
 object TripScreens {
-    // Uber (prints de 12 e 13/11/2026). Os demais são palpites para a 99/inDrive — CALIBRAR com prints.
+    // Uber (prints de 12 e 13/11/2026). Os demais são palpites para a 99/inDrive — a 99 na corrida
+    // é lida pelo NinetyNineScreen (botões e navegação).
     private val finished = listOf(
         "comofoiaviagem", "avaliarusuario", "avaliarpassageiro", "comofoiacorrida", "avalieopassageiro",
+        // 99 (print de 26/12/2026): "Como foi sua corrida com Eduarda?"
+        "comofoisuacorrida",
     )
     private val accepted = listOf(
         "encontrocom", "acaminhodopassageiro", "buscarpassageiro", "iniciarviagem", "iniciarcorrida",

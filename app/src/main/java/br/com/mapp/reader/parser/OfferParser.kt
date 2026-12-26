@@ -70,9 +70,10 @@ object UberParser : BaseOfferParser(Platform.UBER) {
 }
 
 /**
- * 99 Motorista. Formato esperado (CALIBRAR com capturas reais):
- *   "99Pop" · "R$ 14,90" · "★ 4,95" · "Embarque: 3 min · 0,9 km" · "Rua C, 45 - Centro"
- *   · "Corrida: 18 min · 9,4 km" · "Av. D, 2000 - Jardim"
+ * 99 Motorista. Formato real (print de 26/12/2026), sem botão — a oferta inteira é tocável:
+ *   "Plus • Pgto. no app" · "R$14,30" · "1,3x" · "R$1,90/km" · "R$2,42 Tarifa base dinâmica incl."
+ *   · "4,89 • 891 corridas" · "Perfil Premium" · "8 min (3 km)" · "Avenida X, 329, Bairro"
+ *   · "9 min (4,5 km)" · "Hospital Y - HNSC, Avenida Z…"
  */
 object NinetyNineParser : BaseOfferParser(Platform.NINETY_NINE) {
     override val nonAddressTexts = listOf(
@@ -85,6 +86,7 @@ object NinetyNineParser : BaseOfferParser(Platform.NINETY_NINE) {
         "99comfort" to "Comfort", "comfort" to "Comfort",
         "99taxi" to "Táxi", "taxi" to "Táxi",
         "99moto" to "Moto", "moto" to "Moto",
+        "plus" to "Plus", "99plus" to "Plus",
         "99entrega" to "Entrega", "entrega" to "Entrega",
         "99negocia" to "Negocia", "negocia" to "Negocia",
     )
@@ -285,7 +287,9 @@ abstract class BaseOfferParser(final override val platform: Platform) : OfferPar
      * Tipo da linha, ou null. Linhas longas (frases, endereços) nunca são tipo. O OCR às vezes junta o
      * selo ao tipo na mesma linha ("Uberx Exclusivo"): o selo é ignorado.
      */
-    fun categoryOf(line: String): String? {
+    fun categoryOf(text: String): String? {
+        // 99: "Plus • Pgto. no app" — a forma de pagamento vem na mesma linha do tipo.
+        val line = PAYMENT_SUFFIX.replace(ParseUtils.fold(text), "")
         val key = ParseUtils.fold(line).filter { it.isLetterOrDigit() }
         if (key.isEmpty() || key.length > MAX_CATEGORY_CHARS) return null
         categoryAliases[key]?.let { return it }
@@ -488,6 +492,7 @@ abstract class BaseOfferParser(final override val platform: Platform) : OfferPar
         if (line.length > 40 || ParseUtils.hasMoney(line)) return false
         if (ParseUtils.findDurations(line).isNotEmpty() || ParseUtils.findDistances(line).isNotEmpty()) return false
         val f = ParseUtils.fold(line)
+        if (RIDE_COUNT.containsMatchIn(f)) return false
         return (pickupKeywords + tripKeywords).any { f.contains(it) }
     }
 
@@ -629,6 +634,9 @@ abstract class BaseOfferParser(final override val platform: Platform) : OfferPar
         const val MAX_CATEGORY_CHARS = 24
         /** Selos que a Uber mostra ao lado do tipo da corrida. */
         val BADGE_WORDS = setOf("exclusivo", "exclusive", "novo", "nova")
+        val PAYMENT_SUFFIX = Regex("""(?<=[\p{L}\d])[^\p{L}\d]+(?:pgto|pagamento|pago|dinheiro)\b.*$""")
+        /** "4,89 • 891 corridas": quantas corridas o passageiro fez, não é rótulo da viagem. */
+        val RIDE_COUNT = Regex("""\d\s*(?:corridas?|viagens|viagem)\b""")
         val NON_WORD = Regex("[^\\p{L}\\p{N}]+")
     }
 }

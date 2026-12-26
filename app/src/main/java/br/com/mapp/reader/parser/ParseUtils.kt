@@ -343,10 +343,16 @@ object ParseUtils {
     // A estrela pode chegar do OCR como "x", "*", "+": "x 4,90 (989)", "*x 4,92(640)".
     private val RATING_ALONE = Regex("""^[\s*+xX×»›·•|~^'"\-]{0,4}([1-5][.,]\d{2})(?:\s*\(\d[\d.]*\))?$""")
 
+    // 99: "4,89 • 891 corridas" (print de 26/12/2026).
+    private val RATING_WITH_RIDES = Regex(
+        """(?<![\d.,$])([1-5][.,]\d{1,2})[^\p{L}\d]{1,6}\d[\d.]*\s*corridas?\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
     /** Nota do passageiro (1,0–5,0): "★ 4,92", "4,9 ★ (213)", "Nota 4,93", "4,93". */
     fun parseRating(text: String): Double? {
         val t = normalize(text)
-        for (re in listOf(RATING_AFTER_STAR, RATING_BEFORE_STAR, RATING_KEYWORD, RATING_ALONE)) {
+        for (re in listOf(RATING_AFTER_STAR, RATING_BEFORE_STAR, RATING_KEYWORD, RATING_ALONE, RATING_WITH_RIDES)) {
             val v = re.find(t)?.groupValues?.get(1)?.let { parseNumber(it) } ?: continue
             if (v in 1.0..5.0) return v
         }
@@ -452,7 +458,7 @@ object ParseUtils {
      * ("Av. Sen. Salgado Filho, Passo do" + "Sabão, Viamão"); a continuação não parece endereço sozinha.
      */
     fun isAddressPart(text: String, blocked: Collection<String> = emptyList()): Boolean {
-        val t = normalize(text)
+        val t = normalize(text).trimEnd('…', ' ') // endereço cortado pelo app: "Avenida Francis…"
         if (t.length !in 3..80 || t.count { it.isLetter() } < 3) return false
         if (stopMarker(t) != null || isStopLabelOnly(t)) return false
         if (!ADDRESS_CHARS.matches(t)) return false

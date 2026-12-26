@@ -419,6 +419,7 @@ private val CATEGORY_COLORS = mapOf(
     "Pop" to Color(0xFFFFD54F),
     "Pop Expresso" to Color(0xFFFFA726),
     "Táxi" to Color(0xFFFF8A65),
+    "Plus" to Color(0xFF7986CB),
 )
 private val EXTRA_COLORS = listOf(
     Color(0xFFB39DDB), Color(0xFFF06292), Color(0xFF4DD0E1), Color(0xFF7986CB), Color(0xFF81C784), Color(0xFFFF8A65),

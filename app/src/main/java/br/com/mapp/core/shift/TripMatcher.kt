@@ -489,12 +489,26 @@ class TripMatcher<K : Any>(
         val name = event.passenger
         if (name == null) {
             if (boarding) {
-                riders.firstOrNull { !it.started }?.started = true
-                return Result(null, newRide = false)
+                val here = riders.filter { samePlatform(event.platform, it.platform) }
+                val r = here.firstOrNull { !it.started }
+                if (r != null) {
+                    r.started = true
+                    return Result(null, newRide = false, started = true)
+                }
+                // 99 a bordo sem corrida aberta (aceite não lido): conta a última oferta que serve. A que
+                // apareceu durante outra viagem fica na fila.
+                if (here.isNotEmpty() || event.platform != Platform.NINETY_NINE) return Result(null, newRide = false)
+                val o = pick(event, now, named = true, boarding = true)?.takeUnless { it.duringTrip }
+                    ?: return Result(null, newRide = false)
+                riders.addLast(Rider(null, true, now, o.expectedMs, counted = true, platform = event.platform))
+                trim()
+                return Result(o.key, newRide = true, started = true)
             }
             // Aceite sem nome (OCR cortou): é a busca já aberta, ou corrida nova só com oferta recente.
-            if (riders.any { !it.started }) return Result(null, newRide = false)
-            val o = pick(event, now, named = false, boarding = false)
+            if (riders.any { !it.started && samePlatform(event.platform, it.platform) }) return Result(null, newRide = false)
+            // Na 99 o nome fica escondido no painel recolhido: o leitor só avisa a busca quando ela vem de
+            // uma oferta (`NinetyNineTrip`), então vale a mesma memória de quem tem nome (fila inclusive).
+            val o = pick(event, now, named = event.platform == Platform.NINETY_NINE, boarding = false)
             riders.addLast(Rider(null, false, now, o?.expectedMs, counted = o != null, platform = event.platform))
             trim()
             return Result(o?.key, newRide = true)

@@ -287,6 +287,10 @@ class OverlayService : LifecycleService() {
         val offlinePause = OfflineShiftPause(this, ridesOpen = { matcher.openRides }, notify = { tripToast(it) })
         lifecycleScope.launch { OfferBus.rideOnline.collect { preload.await(); offlinePause.onOnline(it) } }
         lifecycleScope.launch { OfferBus.evaluated.collect { if (it != null) offlinePause.onActivity() } }
+        // Rodando na 99 com a Uber offline (também parado em "Buscando"): o prazo da pausa recomeça.
+        lifecycleScope.launch {
+            OfferBus.tripStages.collect { if (it.platform != null && it.platform != Platform.UBER) offlinePause.onActivity() }
+        }
         lifecycleScope.launch {
             ShiftTracker.current(this@OverlayService).collect { offlinePause.onShiftChanged(it?.paused == false, it != null) }
         }
@@ -1093,8 +1097,8 @@ class OverlayService : LifecycleService() {
     /** Tela lida + decisão do acompanhamento, para o registro. */
     private fun logStage(event: TripEvent, match: TripMatcher.Result<OfferKey>, offer: EvaluatedOffer?) {
         val screen = when (event.stage) {
-            TripStage.ACCEPTED -> "Encontro com"
-            TripStage.ON_TRIP -> "Destino de"
+            TripStage.ACCEPTED -> if (event.platform == Platform.NINETY_NINE) "Indo buscar" else "Encontro com"
+            TripStage.ON_TRIP -> if (event.platform == Platform.NINETY_NINE) "A bordo" else "Destino de"
             TripStage.FINISHED -> "Como foi a viagem?"
             TripStage.IDLE -> if (event.steady) "Procurando viagens (parada)" else "Procurando viagens"
             TripStage.CANCELLED -> "Viagem cancelada (aviso)"
