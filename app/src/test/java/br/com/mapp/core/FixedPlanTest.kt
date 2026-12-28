@@ -21,8 +21,8 @@ import java.time.YearMonth
 import java.time.ZoneId
 
 /**
- * Custos fixos rateados no mês pelo valor das corridas: % de hoje = o que falta pagar no mês ÷
- * faturamento que ainda deve entrar, e o último dia rodado fecha a conta — a soma do mês bate com o total.
+ * Custos fixos rateados no mês: cada dia rodado paga a sua meta (o que falta pagar ÷ dias rodados que faltam)
+ * e o último dia rodado fecha a conta — a soma do mês bate com o total.
  */
 class FixedPlanTest {
     private val eps = 1e-6
@@ -55,8 +55,9 @@ class FixedPlanTest {
         shift(day, rides, 0.0).copy(fixedShare = null, fixedPerRide = perRide)
 
     /**
-     * Roda o mês dia a dia como o app: no fim de cada dia, a % = [FixedPlan.today] com as corridas do
-     * dia e a jornada encerrada guarda essa %. Depois fecha o mês ([FixedPlan.settle]).
+     * Roda o mês dia a dia como o app: no fim de cada dia, a jornada encerrada guarda a fração do bruto que
+     * pagou o fixo do dia ([FixedPlan.today]). Depois fecha o mês ([FixedPlan.settle]). Devolve também a
+     * meta de custo fixo de cada dia.
      */
     private fun runMonth(ridesByDay: List<Int>, base: KmBase, month: YearMonth = nov): Pair<List<Shift>, List<Double>> {
         var history = emptyList<Shift>()
@@ -66,10 +67,10 @@ class FixedPlanTest {
             if (n == 0) { values += 0.0; return@forEachIndexed }
             val open = shift(day, n, month = month)
             val plan = FixedPlan.today(total, base, history, open, at(day, 19, month), zone)
-            values += plan.share
-            // O faturamento do dia nunca desconta mais do que faltava.
-            assertTrue(open.finishedGross * plan.share <= plan.remaining + eps)
-            history = listOf(shift(day, n, plan.share, month)) + history
+            values += plan.dayGoal ?: 0.0
+            // O dia nunca desconta mais do que faltava.
+            assertTrue(plan.fillToday <= plan.remaining + eps)
+            history = listOf(shift(day, n, plan.dayShare, month)) + history
         }
         return FixedPlan.settle(history, total, month, zone) to values
     }
@@ -77,26 +78,20 @@ class FixedPlanTest {
     /** O que as jornadas descontaram de custo fixo (a regra do resumo da jornada). */
     private fun fixedOf(list: List<Shift>): Double = list.sumOf { ShiftMath.fixedCostOf(it) }
 
-    @Test fun no_ritmo_previsto_a_porcentagem_fica_igual_o_mes_todo_e_soma_o_total() {
-        val (closed, values) = runMonth(List(30) { 20 }, everyDay)
-        // 1.500 ÷ (R$ 200 × 30) = 25% todo dia.
-        values.forEach { assertEquals(0.25, it, eps) }
-        assertEquals(total, fixedOf(closed), eps)
+    @Test fun rodando_todo_dia_a_meta_do_dia_fica_igual_o_mes_todo_e_soma_o_total() {
+        // 1.500 ÷ 30 = R$ 50 por dia, faturando R$ 200 ou R$ 300.
+        listOf(20, 30).forEach { rides ->
+            val (closed, values) = runMonth(List(30) { rides }, everyDay)
+            values.forEach { assertEquals(50.0, it, eps) }
+            assertEquals(total, fixedOf(closed), eps)
+        }
     }
 
-    @Test fun faturando_menos_que_o_previsto_a_porcentagem_sobe_e_o_mes_bate() {
-        // Previsto R$ 200/dia; fatura R$ 120/dia.
-        val (closed, values) = runMonth(List(30) { 12 }, everyDay)
-        assertEquals(0.25, values.first(), eps)
-        assertTrue(values.zipWithNext().all { (a, b) -> b >= a - eps })
-        assertTrue(values[28] > 0.30)
-        assertEquals(total, fixedOf(closed), eps)
-    }
-
-    @Test fun faturando_mais_que_o_previsto_a_porcentagem_desce_e_nunca_passa_do_total() {
-        val (closed, values) = runMonth(List(30) { 30 }, everyDay)
-        assertTrue(values.zipWithNext().all { (a, b) -> b <= a + eps })
-        assertTrue(values[20] < 0.20)
+    @Test fun dia_fraco_deixa_a_diferenca_para_os_proximos_e_o_mes_bate() {
+        // R$ 40 por dia não cobrem os R$ 50: a meta sobe a cada dia.
+        val (closed, values) = runMonth(List(30) { 4 }, everyDay)
+        assertEquals(50.0, values.first(), eps)
+        assertTrue(values.zipWithNext().all { (a, b) -> b > a })
         assertEquals(total, fixedOf(closed), eps)
     }
 
@@ -106,25 +101,24 @@ class FixedPlanTest {
         val days = (1..30).map { d -> if (d >= 24 || d % 7 == 0) 0 else 18 + d % 5 }
         val (closed, values) = runMonth(days, base)
         assertEquals(total, fixedOf(closed), eps)
-        // Antes de fechar, o dia 23 tinha a % do dia; o fechamento sobe só ele.
+        // Antes de fechar, o dia 23 pagava a meta dele; o fechamento sobe só ele.
         val lastDay = closed.first { ShiftMath.sameDay(it.startedAt, at(23, 8), zone) }
-        assertTrue(lastDay.fixedShare!! > values[22])
+        assertTrue(ShiftMath.fixedCostOf(lastDay) > values[22])
         assertNull(lastDay.fixedPerRide)
         // Dias anteriores não mudam.
         val day22 = closed.first { ShiftMath.sameDay(it.startedAt, at(22, 8), zone) }
-        assertEquals(values[21], day22.fixedShare!!, eps)
+        assertEquals(values[21], ShiftMath.fixedCostOf(day22), eps)
     }
 
     @Test fun dias_sem_rodar_no_comeco_do_mes_o_que_falta_vai_para_os_dias_que_restam() {
-        // Dia 11, nada pago ainda: 1.500 ÷ (R$ 200 × 20 dias) = 37,5%.
+        // Dia 11, nada pago ainda: 1.500 ÷ 20 dias = R$ 75 por dia.
         val plan = FixedPlan.today(total, everyDay, emptyList(), shift(11, 0), at(11, 9), zone)
         assertEquals(0.0, plan.paid, eps)
         assertEquals(20, plan.daysLeft)
-        assertEquals(4000.0, plan.grossLeft, eps)
-        assertEquals(0.375, plan.share, eps)
-        // Com 26 dias rodados no mês: hoje + 19 dias × 26/30 = 17,47 dias de R$ 200.
+        assertEquals(75.0, plan.dayGoal!!, eps)
+        // Com 26 dias rodados no mês: hoje + 19 dias × 26/30 = 17,47 dias.
         val p26 = FixedPlan.today(total, everyDay.copy(daysPerMonth = 26.0), emptyList(), null, at(11, 9), zone)
-        assertEquals(200.0 * (1 + 26.0 / 30 * 19), p26.grossLeft, eps)
+        assertEquals(1 + 26.0 / 30 * 19, p26.workDaysLeft, eps)
     }
 
     @Test fun ja_pago_no_mes_as_proximas_corridas_nao_descontam() {
@@ -132,17 +126,17 @@ class FixedPlanTest {
         val plan = FixedPlan.today(total, everyDay, history, shift(2, 5), at(2, 12), zone)
         assertEquals(1500.0, plan.paid, eps)
         assertEquals(0.0, plan.remaining, eps)
-        assertEquals(0.0, plan.share, eps)
+        assertNull(plan.dayGoal)
+        assertEquals(0.0, plan.dayShare, eps)
     }
 
-    @Test fun hoje_faturou_mais_que_o_previsto_divide_pelo_bruto_de_hoje() {
-        // Dia 30 (último), faltam 100 e o previsto é R$ 200: com R$ 500 feitos, 100 ÷ 500 = 20%.
+    @Test fun dia_forte_paga_so_a_meta_do_dia() {
+        // Dia 30 (último), faltam 100: com R$ 500 feitos, 100 ÷ 500 = 20% do bruto.
         val history = listOf(shift(29, 560, 0.25)) // R$ 5.600 × 25% = 1.400 pagos
         val plan = FixedPlan.today(total, everyDay, history, shift(30, 50), at(30, 18), zone)
         assertEquals(100.0, plan.remaining, eps)
         assertEquals(500.0, plan.grossToday, eps)
-        assertEquals(500.0, plan.grossLeft, eps)
-        assertEquals(0.20, plan.share, eps)
+        assertEquals(0.20, plan.dayShare, eps)
     }
 
     @Test fun jornada_aberta_desde_ontem_conta_no_dia_em_que_comecou() {
@@ -173,7 +167,7 @@ class FixedPlanTest {
         val history = listOf(legacy(1, 20, 2.5), legacy(2, 20, 2.5), shift(3, 20, 0.25))
         val plan = FixedPlan.today(total, everyDay, history, shift(4, 0), at(4, 9), zone)
         assertEquals(50.0 + 50.0 + 50.0, plan.paid, eps)
-        assertEquals(1350.0 / (200.0 * 27), plan.share, eps)
+        assertEquals(1350.0 / 27, plan.dayGoal!!, eps)
         // No resumo da jornada o legado continua: corridas finalizadas × R$ por corrida.
         assertEquals(50.0, ShiftMath.summary(history[0], 0.9, at(1, 21), 0.9).fixedCost, eps)
     }
@@ -189,7 +183,7 @@ class FixedPlanTest {
         val plan = FixedPlan.today(total, everyDay, history, shift(25, 0), at(25, 9), zone, since)
         assertEquals(350.0, plan.monthTotal, eps)
         assertEquals(50.0, plan.paid, eps)
-        assertEquals(300.0 / 1200.0, plan.share, eps) // 6 dias × R$ 200
+        assertEquals(300.0 / 6, plan.dayGoal!!, eps) // 6 dias
         assertEquals(since, plan.startedOn)
         // O mês fecha com 350.
         val closed = FixedPlan.settle(history + shift(30, 10, 0.1), total, nov, zone, since)
@@ -222,12 +216,6 @@ class FixedPlanTest {
         assertEquals(total, fixedOf(closed), eps)
     }
 
-    @Test fun sem_faturamento_na_base_nao_divide() {
-        val plan = FixedPlan.today(total, everyDay.copy(grossPerDay = 0.0), emptyList(), shift(5, 10), at(5, 12), zone)
-        assertEquals(0.0, plan.grossLeft, eps)
-        assertEquals(0.0, plan.share, eps)
-    }
-
     @Test fun jornadas_do_dia_de_trabalho_recebem_a_porcentagem_nova() {
         val ontem = shift(29, 10, 0.2)
         val hoje = legacy(30, 8, 2.0) // gravada por corrida: passa a ser % do valor
@@ -246,7 +234,7 @@ class FixedPlanTest {
             kmBase = everyDay,
         )
         assertEquals(6000.0, everyDay.monthGross, eps)
-        assertEquals(0.25, cfg.fixedShare, eps) // antes do 1º rateio: total ÷ faturamento do mês
+        assertEquals(0.25, cfg.fixedShare, eps) // antes do 1º cálculo: total ÷ faturamento do mês pela base
         val ratedToday = cfg.copy(ledger = FixedLedger(share = 0.31))
         assertEquals(0.31, ratedToday.fixedShare, eps)
         assertEquals(0.25, ratedToday.evenFixedShare, eps)
@@ -282,8 +270,6 @@ class FixedPlanTest {
         val first = FixedPlan.today(total, everyDay, emptyList(), null, at(1, 10), zone)
         assertEquals(30.0, first.workDaysLeft, eps)
         assertEquals(50.0, first.dayGoal!!, eps)
-        // Num dia no ritmo da base (R$ 200), a % do dia dá a própria meta.
-        assertEquals(first.dayGoal!!, first.share * everyDay.grossPerDay, eps)
         // Dia 11 com 600 já pagos: faltam 900 em 20 dias = 45.
         val paid = shift(1, rides = 240, share = 0.25) // R$ 2.400 × 25% = 600
         val later = FixedPlan.today(total, everyDay, listOf(paid), null, at(11, 10), zone)
@@ -331,8 +317,6 @@ class FixedPlanTest {
         // 20 corridas (R$ 200, R$ 108 de desgaste): a meta de R$ 45 está cheia.
         val full = FixedPlan.today(total, everyDay, listOf(paid), shift(11, rides = 20), at(11, 20), zone, costPerKm = 0.9)
         assertEquals(45.0, full.fillToday, eps)
-        // A % do Card (média do mês) não muda com isso.
-        assertEquals(p.share, full.share, eps)
     }
 
     @Test fun lucro_do_dia_nao_fica_negativo_pelos_fixos() {

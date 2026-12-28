@@ -22,7 +22,7 @@ class MappApp : Application() {
         CopilotAutoStart.watch(this)
         // Perfil da Uber aberto (taxas de aceitação e cancelamento): vira a base das taxas do MApp.
         RideRatesStore.watch(this)
-        // Custos fixos: fecha o mês que acabou e acerta o R$ por corrida do dia (o que falta ÷ corridas que faltam).
+        // Custos fixos: fecha o mês que acabou, acerta o custo fixo de hoje e a % do mês que o Card desconta.
         FixedCostsSync.refresh(this)
         // Datas comemorativas: diário de ganhos e o alarme do próximo aviso.
         HolidayAlerts.refresh(this)

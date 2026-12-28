@@ -102,9 +102,9 @@ enum class FuelType(
  * Como um custo de Custos fixos entra na conta:
  * - [PER_KM] e [PER_MONTH] = **desgaste** (combustível, pneus, manutenção...): conta a cada km rodado.
  *   [PER_MONTH] é o total do mês dividido pelos km do mês da [KmBase].
- * - [FIXED_MONTH] = **custo fixo** (seguro, financiamento, IPVA...): não depende dos km; o total do
- *   mês vira **porcentagem do valor das corridas** (total ÷ faturamento do mês da [KmBase]) e é
- *   descontado de cada corrida finalizada — corrida maior paga mais, a curta paga menos.
+ * - [FIXED_MONTH] = **custo fixo** (seguro, financiamento, IPVA...): não depende dos km. No Card, o
+ *   total do mês vira **porcentagem do valor da oferta** ([VehicleCostConfig.fixedShare]) — corrida
+ *   maior paga mais, a curta paga menos; nas jornadas, o dia paga primeiro a meta de custo fixo dele.
  */
 enum class CostUnit(val suffix: String, val label: String) {
     PER_KM("R$/km", "por km"),
@@ -112,16 +112,16 @@ enum class CostUnit(val suffix: String, val label: String) {
     FIXED_MONTH("R$/mês", "fixo do mês"),
     ;
 
-    /** true = custo fixo, descontado como % do valor de cada corrida (não por km). */
+    /** true = custo fixo: no Card, % do valor da oferta (não por km). */
     val isFixed: Boolean get() = this == FIXED_MONTH
 }
 
 /**
  * Base do mês que reparte os custos digitados pelo total do mês: [kmPerDay] (média por dia rodado) ×
  * [daysPerMonth] (dias rodados no mês) = km do mês, para o desgaste em R$/km; [grossPerDay] (R$ bruto
- * das corridas por dia rodado) × [daysPerMonth] = faturamento do mês, para os custos fixos em % do
- * valor das corridas. [auto] = vem das jornadas (`core/shift/KmAverages`, atualizada sozinha);
- * false = digitado pelo motorista.
+ * das corridas por dia rodado) × [daysPerMonth] = faturamento do mês, para a % dos custos fixos no Card
+ * enquanto o histórico não tem mês completo (`core/calendar/MonthRevenue`). [auto] = vem das jornadas
+ * (`core/shift/KmAverages`, atualizada sozinha); false = digitado pelo motorista.
  */
 data class KmBase(
     val kmPerDay: Double = 150.0,
@@ -132,7 +132,10 @@ data class KmBase(
     val monthKm: Double
         get() = if (kmPerDay > 0 && daysPerMonth > 0) kmPerDay * daysPerMonth else 0.0
 
-    /** Faturamento do mês (R$ bruto das corridas) pela base; 0 sem faturamento ou sem dias. */
+    /**
+     * Faturamento do mês (R$ bruto das corridas) pela base; 0 sem faturamento ou sem dias. É a base da %
+     * dos custos fixos enquanto não há mês completo no histórico (`core/calendar/MonthRevenue`).
+     */
     val monthGross: Double
         get() = if (grossPerDay > 0 && daysPerMonth > 0) grossPerDay * daysPerMonth else 0.0
 
@@ -160,10 +163,11 @@ data class KmBase(
 }
 
 /**
- * Estado do rateio dos custos fixos (`core/shift/FixedPlan`), guardado junto dos custos mas fora do
- * formulário: [share] = fração do valor das corridas do dia de trabalho (0,25 = 25%: o que falta pagar
- * no mês ÷ faturamento que ainda deve entrar no mês); [since] = dia em que o rateio começou;
- * [settled] = último mês fechado (somando o total).
+ * Estado dos custos fixos, guardado junto dos custos mas fora do formulário: [share] = fração do valor
+ * das ofertas no Card (0,25 = 25%: custos fixos do mês ÷ faturamento médio do mês,
+ * `core/calendar/MonthRevenue`), igual o mês todo — não depende do que falta pagar; só sem mês completo
+ * no histórico ela acompanha o ritmo da [KmBase]. Do rateio do mês (`core/shift/FixedPlan`): [since] =
+ * dia em que ele começou; [settled] = último mês fechado (somando o total).
  */
 data class FixedLedger(
     val share: Double? = null,
@@ -178,8 +182,8 @@ data class ExtraKmCost(val name: String, val amount: Double, val unit: CostUnit 
  * Custos do veículo usados para o lucro líquido. Preço e consumo na unidade de [fuelType] (litro ou kWh).
  * **Desgaste** (combustível, manutenção, depreciação e custos extras por km/mês) vira R$/km — [costPerKm],
  * contado a cada km rodado. **Custos fixos** ([CostUnit.FIXED_MONTH]: seguro, financiamento...) viram
- * porcentagem do valor da corrida — [fixedShare], descontada de cada corrida finalizada (corrida de
- * R$ 12 paga menos que a de R$ 50). [ledger] = rateio do mês (não é editado na tela; gravado à parte).
+ * porcentagem do valor da oferta no Card — [fixedShare], igual o mês todo (corrida de R$ 12 paga menos
+ * que a de R$ 50). [ledger] = essa % e o rateio do mês (não é editado na tela; gravado à parte).
  */
 data class VehicleCostConfig(
     val fuelType: FuelType = FuelType.GASOLINE,
@@ -231,9 +235,10 @@ data class VehicleCostConfig(
         get() = energyCostPerKm + maintenancePerKm + depreciationPerKm + extraPerKm
 
     /**
-     * Custos fixos: fração do valor de cada corrida finalizada (0,25 = 25%) — a do rateio do dia
-     * ([FixedLedger.share]: o que falta pagar no mês ÷ faturamento que ainda deve entrar no mês) ou,
-     * antes do primeiro rateio, [evenFixedShare]. 0 sem custo fixo.
+     * Custos fixos: fração do valor da oferta que o Card desconta (0,25 = 25%) — [FixedLedger.share]
+     * (custos fixos do mês ÷ faturamento médio do mês, `core/calendar/MonthRevenue`; igual o mês todo)
+     * ou, antes do primeiro cálculo, [evenFixedShare]. 0 sem custo fixo. **Só para o Card:** nas
+     * jornadas o dia paga primeiro a meta de custo fixo (`FixedPlan.fill` em `core/shift`).
      */
     val fixedShare: Double
         get() = if (!hasFixed) 0.0 else ledger.share ?: evenFixedShare
@@ -242,10 +247,10 @@ data class VehicleCostConfig(
     val evenFixedShare: Double
         get() = kmBase.share(fixedMonthTotal, CostUnit.FIXED_MONTH)
 
-    /** Parte dos custos fixos que uma corrida de [price] paga (valor × [fixedShare]). */
+    /** Parte dos custos fixos que o Card desconta de uma oferta de [price] (valor × [fixedShare]). */
     fun fixedCostOf(price: Double): Double = price * fixedShare
 
-    /** Custo de uma corrida de [km] e valor [price]: desgaste dos km + a % do valor nos custos fixos. */
+    /** Custo de uma oferta de [km] e valor [price] no Card: desgaste dos km + a % dos custos fixos. */
     fun rideCost(km: Double, price: Double): Double = km * costPerKm + price * fixedShare
 }
 

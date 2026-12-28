@@ -40,8 +40,8 @@ import java.time.ZoneId
 
 /**
  * Avisos das datas comemorativas (pedido do dono, 25/12/2026) e o diário de ganhos que alimenta o histórico
- * delas. O aviso é um alarme do Android ([AlarmManager]): sai com o MApp fechado. O próximo é remarcado a cada
- * [sync] — ao abrir o app, no alarme, ao ligar o celular, na atualização do app e na troca de hora/fuso.
+ * delas e a % de custos fixos do Card ([bookBefore]). O aviso é um alarme do Android ([AlarmManager]): sai com
+ * o MApp fechado. O próximo é remarcado a cada [sync] — ao abrir o app, no alarme, ao ligar o celular, na atualização do app e na troca de hora/fuso.
  * Tudo só no aparelho.
  */
 object HolidayAlerts {
@@ -61,6 +61,9 @@ object HolidayAlerts {
     private val _config = MutableStateFlow(HolidayAlertConfig())
     private val _book = MutableStateFlow(DayBook())
     @Volatile private var prefs: SharedPreferences? = null
+
+    /** Dia de trabalho em que o diário foi refeito pela última vez (até a véspera dele). */
+    private var builtFor: LocalDate? = null
 
     private fun load(ctx: Context): SharedPreferences = prefs ?: synchronized(this) {
         prefs ?: ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).also {
@@ -97,22 +100,39 @@ object HolidayAlerts {
         }
     }
 
+    /**
+     * Diário com todos os dias fechados antes do dia de trabalho [day]: refeito uma vez por dia, para o mês
+     * que acabou entrar inteiro também quando só o copiloto ficou aberto na virada.
+     */
+    suspend fun bookBefore(ctx: Context, day: LocalDate): DayBook {
+        val app = ctx.applicationContext
+        return lock.withLock {
+            load(app)
+            if (builtFor != day) {
+                runCatching { updateBook(app) }.onFailure { Log.w(TAG, "Falha ao atualizar o diário de ganhos", it) }
+            }
+            _book.value
+        }
+    }
+
     private suspend fun updateBook(app: Context) {
         val zone = ZoneId.systemDefault()
         val now = System.currentTimeMillis()
         val current = ShiftTracker.current(app).value
         val history = ShiftTracker.history(app).value
+        // O dia de trabalho ainda não fechou.
+        val day = ReportMath.workDate(current?.startedAt, now, zone)
         val fresh = DayLedger.build(
             current, history,
             MappApp.repos.offers.acceptedBetween(0, now).first(),
             MappApp.repos.finance.entries(0, now).first(),
             MappApp.repos.vehicle.config().first().costPerKm,
-            // O dia de trabalho ainda não fechou.
-            before = ReportMath.workDate(current?.startedAt, now, zone),
+            before = day,
             now = now,
             zone = zone,
         )
         val book = DayLedger.merge(_book.value, fresh, history, ShiftTracker.HISTORY_MAX, zone)
+        builtFor = day
         if (book == _book.value) return
         load(app).edit().putString(KEY_BOOK, book.encode()).apply()
         _book.value = book
