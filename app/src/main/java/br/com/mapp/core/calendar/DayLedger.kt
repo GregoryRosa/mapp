@@ -17,7 +17,7 @@ import java.time.ZoneId
 data class DayEarning(val date: LocalDate, val gross: Double, val profit: Double)
 
 /**
- * Diário de ganhos, guardado por anos. O histórico de jornadas só tem as últimas 400 e não alcança o mesmo
+ * Diário de ganhos, guardado por anos (datas comemorativas e [MonthRevenue]). O histórico de jornadas só tem as últimas 400 e não alcança o mesmo
  * feriado de anos anteriores. [frozenBefore] = dias antes deste não são mais refeitos (as jornadas deles já
  * podem ter saído do histórico); null = tudo ainda é refeito.
  */

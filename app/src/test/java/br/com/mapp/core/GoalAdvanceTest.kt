@@ -139,24 +139,24 @@ class GoalAdvanceTest {
         assertEquals(10.0, ShiftMath.fixedCostOf(open), 1e-9)
     }
 
-    @Test fun abatido_baixa_a_porcentagem_so_a_partir_do_dia_seguinte() {
+    @Test fun abatido_baixa_a_meta_do_fixo_so_a_partir_do_dia_seguinte() {
         val base = KmBase(kmPerDay = 100.0, daysPerMonth = 30.0, auto = false, grossPerDay = 300.0)
         val d1 = LocalDate.of(2026, 12, 1)
         val d2 = d1.plusDays(1)
         val sem = Shift(startedAt = ms(d1), fixedShare = 0.2, endedAt = ms(d1, 20), trips = listOf(ride(ms(d1, 11), 300.0)))
         val com = sem.copy(trips = sem.trips + ride(ms(d1, 12), 100.0, extra = 80.0))
-        // No próprio dia a % não muda: o abatido só aparece em extraToday e no teto.
+        // No próprio dia a meta não muda: o abatido só aparece em extraToday e no teto.
         val hoje = FixedPlan.today(1_800.0, base, listOf(com), null, ms(d1, 21), zone)
         assertEquals(80.0, hoje.extraToday, 1e-9)
         assertEquals(0.0, hoje.paid, 1e-9)
         // Falta agora: o total − o fixo do dia já pago (primeiro, até a meta do dia) − o abatido.
         assertEquals(1_800.0 - hoje.dayGoal!! - 80.0, hoje.leftNow(), 1e-9)
-        // Dia seguinte: entra em "já pago" e a % cai.
+        // Dia seguinte: entra em "já pago" e a meta do dia cai.
         val semAbater = FixedPlan.today(1_800.0, base, listOf(sem.copy(trips = sem.trips + ride(ms(d1, 12), 100.0))), null, ms(d2), zone)
         val abatendo = FixedPlan.today(1_800.0, base, listOf(com), null, ms(d2), zone)
         assertEquals(80.0, abatendo.paid - semAbater.paid, 1e-9)
         assertEquals(80.0, abatendo.extraBefore, 1e-9)
-        assertTrue(abatendo.share < semAbater.share)
+        assertTrue(abatendo.dayGoal!! < semAbater.dayGoal!!)
     }
 
     @Test fun mes_fechado_bate_com_o_total_contando_o_abatido() {

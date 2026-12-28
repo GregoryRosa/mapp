@@ -14,17 +14,13 @@ import kotlin.math.min
  * Custos fixos no dia de trabalho [day], com as contas que levaram a eles. Desde 06/12/2026 (pedido do
  * dono) o dia **paga primeiro os seus custos**: o que as corridas deixam depois do desgaste dos km vai
  * para a meta de custo fixo do dia ([dayGoal], anel de fora do "M") e só depois vira lucro ([fillToday]).
- * [share] = [remaining] ÷ [grossLeft] (fração: 0,25 = 25%) é a **média** usada só para avaliar as
- * ofertas no Card (corrida de R$ 12 não paga o mesmo fixo que a de R$ 50).
+ * A % que o Card desconta de cada oferta não sai daqui: é estável no mês (`core/calendar/MonthRevenue`).
  */
 data class FixedToday(
-    val share: Double,
     /** O que o mês tem de pagar: o total dos custos fixos (no mês em que o rateio começou, só a parte que faltava). */
     val monthTotal: Double,
     /** Já descontado pelas corridas dos dias anteriores do mês (cada jornada encerrada guarda a sua %). */
     val paid: Double,
-    /** Faturamento (R$ bruto das corridas) que ainda deve entrar no mês, contando o de hoje (estimativa pela base). */
-    val grossLeft: Double,
     /** Bruto das corridas finalizadas hoje (jornadas do dia de trabalho). */
     val grossToday: Double,
     /** Dias do calendário até o fim do mês, contando hoje. */
@@ -38,7 +34,7 @@ data class FixedToday(
     val extraToday: Double = 0.0,
     /**
      * Dias rodados que ainda vêm no mês, contando hoje inteiro: 1 + proporção de dias rodados da base ×
-     * dias do calendário depois de hoje (a mesma conta do faturamento que falta).
+     * dias do calendário depois de hoje.
      */
     val workDaysLeft: Double = 1.0,
     /** Desgaste dos km das jornadas de hoje (km × custo/km de cada uma). */
@@ -83,35 +79,28 @@ data class FixedToday(
 data class FixedFill(val day: LocalDate, val goal: Double)
 
 /**
- * Rateio dos custos fixos do mês (seguro, financiamento...) pelo **valor** das corridas finalizadas das
- * jornadas, para a soma do mês **bater com o total** de *Custos fixos*. Cada corrida paga a mesma
- * porcentagem do seu valor: a de R$ 12 paga menos que a de R$ 50.
+ * Rateio dos custos fixos do mês (seguro, financiamento...) pelos dias rodados, para a soma do mês
+ * **bater com o total** de *Custos fixos*.
  *
- * **% de hoje = o que falta pagar no mês ÷ faturamento que ainda deve entrar no mês.**
+ * **O dia paga primeiro os seus custos** (pedido do dono, 06/12/2026): o que as corridas finalizadas das
+ * jornadas deixam depois do desgaste dos km vai para a **meta de custo fixo do dia** ([FixedToday.dayGoal]
+ * = o que falta pagar ÷ dias rodados que faltam; anel de fora do "M") até completá-la — o lucro do dia
+ * fica em zero, sem ficar negativo — e só depois vira lucro ([fill]). Dia fraco deixa a diferença para os
+ * dias seguintes (a meta deles sobe); dia forte não paga mais que a meta do dia.
  * - *Falta pagar*: total do mês − o que as corridas dos dias anteriores já descontaram. Cada jornada
- *   encerrada guarda a % do seu dia ([Shift.fixedShare]; as antigas, o R$ por corrida de
- *   [Shift.fixedPerRide]), que não muda depois — o passado fica como está e a diferença vai para as
- *   corridas que ainda vêm.
- * - *Faturamento que falta*: bruto por dia × (hoje + os dias rodados que ainda vêm no mês, pela
- *   proporção de dias rodados da base). Faturou menos que o previsto → a % sobe; mais → desce. Se hoje
- *   já faturou mais que isso, divide pelo bruto de hoje: o dia nunca desconta mais do que falta.
+ *   encerrada guarda a fração do seu dia ([Shift.fixedShare]; as antigas, o R$ por corrida de
+ *   [Shift.fixedPerRide]), que não muda depois — o passado fica como está e a diferença vai para os dias
+ *   que ainda vêm.
+ * - *Dias rodados que faltam*: hoje + a proporção de dias rodados da base sobre o resto do calendário.
  * - **Mês encerrado** ([settle]): o último dia rodado fecha a conta — o que faltava ÷ bruto daquele
  *   dia —, então a soma do mês é exatamente o total.
- *
- * **O dia paga primeiro os seus custos** (pedido do dono, 06/12/2026): a % acima fica só para avaliar
- * as ofertas no Card. Nas jornadas, o que as corridas finalizadas deixam depois do desgaste dos km vai
- * para a **meta de custo fixo do dia** ([FixedToday.dayGoal] = o que falta pagar ÷ dias rodados que
- * faltam; anel de fora do "M") até completá-la — o lucro do dia fica em zero, sem ficar negativo — e só
- * depois vira lucro ([fill]). Dia fraco deixa a diferença para os dias seguintes (a meta deles sobe); dia
- * forte não paga mais que a meta do dia.
  *
  * **Metas do dia e da semana batidas:** o lucro das corridas seguintes abate o custo fixo do mês
  * ([Shift.fixedExtra], `core/goal/GoalAdvance`): entra em *já pago* e baixa a meta de custo fixo dos
  * próximos dias.
  *
  * Todas as corridas de um dia usam a mesma fração do bruto ([FixedToday.dayShare]; as jornadas
- * encerradas do dia acompanham as mudanças). Corridas fora de jornada não entram no rateio: o bruto
- * médio por dia também é só das jornadas.
+ * encerradas do dia acompanham as mudanças). Corridas fora de jornada não entram no rateio.
  */
 object FixedPlan {
     /** Dia de trabalho: o da jornada aberta (mesmo que tenha começado ontem) ou hoje. */
@@ -147,9 +136,8 @@ object FixedPlan {
     }
 
     /**
-     * % do valor das corridas do dia de trabalho. [total] = custos fixos do mês; [base] = bruto por dia
-     * e dias rodados no mês; [history] = jornadas encerradas; [current] = a aberta; [since] = início do
-     * rateio. Sem faturamento na base ([KmBase.monthGross] = 0) não divide: 0%.
+     * Custos fixos no dia de trabalho. [total] = custos fixos do mês; [base] = dias rodados no mês;
+     * [history] = jornadas encerradas; [current] = a aberta; [since] = início do rateio.
      */
     fun today(
         total: Double,
@@ -173,14 +161,9 @@ object FixedPlan {
         val daysLeft = (ChronoUnit.DAYS.between(day, month.atEndOfMonth()) + 1).toInt()
         // Dias rodados que ainda vêm: a proporção de dias rodados da base sobre os dias que faltam.
         val workRatio = min(1.0, base.daysPerMonth / month.lengthOfMonth())
-        val expected = if (base.monthGross > 0) base.grossPerDay * (1 + workRatio * (daysLeft - 1)) else 0.0
-        val grossLeft = if (expected > 0) max(expected, grossToday) else 0.0
-        val remaining = max(0.0, target - paid)
         return FixedToday(
-            share = if (grossLeft > 0) remaining / grossLeft else 0.0,
             monthTotal = target,
             paid = paid,
-            grossLeft = grossLeft,
             grossToday = grossToday,
             daysLeft = daysLeft,
             day = day,
